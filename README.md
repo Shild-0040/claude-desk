@@ -142,7 +142,7 @@ relay/
   claude-desk-relay.plist.example   launchd template for the macOS connector
 bin/deepseek1214.mjs          optional interactive DeepSeek Harness launcher
 config/*.example.json         configuration templates (copy, never commit real ones)
-test/                         148 tests on the built-in node:test runner
+test/                         149 tests on the built-in node:test runner
 ```
 
 ## Requirements
@@ -286,7 +286,7 @@ dormant unless the socket variable is present.
 ## Testing
 
 ```bash
-npm test                                  # 148 tests, Node's built-in runner
+npm test                                  # 149 tests, Node's built-in runner
 cd relay/worker && npm ci --include=dev
 npx wrangler deploy --dry-run --outdir dist   # bundles the Worker locally
 ```

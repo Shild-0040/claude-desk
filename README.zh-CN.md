@@ -123,7 +123,7 @@ relay/
   claude-desk-relay.plist.example   macOS 连接器 launchd 模板
 bin/deepseek1214.mjs          可选的 DeepSeek Harness 交互启动器
 config/*.example.json         配置模板（复制后填写，真实配置绝不提交）
-test/                         基于 node:test 的 148 项测试
+test/                         基于 node:test 的 149 项测试
 ```
 
 ## 环境要求
@@ -251,7 +251,7 @@ DeskLink 之类的原生宿主使用；凭据校验可用 `DESKLINK_NATIVE_TOKEN
 ## 测试
 
 ```bash
-npm test                                  # 148 项测试，Node 内置测试运行器
+npm test                                  # 149 项测试，Node 内置测试运行器
 cd relay/worker && npm ci --include=dev
 npx wrangler deploy --dry-run --outdir dist   # 在本地打包校验 Worker
 ```

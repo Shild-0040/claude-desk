@@ -6,6 +6,28 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-30
+
+Patch release for a dependency security advisory in the optional legacy tunnel
+provider. The local server, PWA, relay Worker and connector are unchanged.
+
+### Security
+
+- Override the transitive `axios` dependency of `localtunnel@2.0.2` from
+  0.21.4 to the patched 0.36.0 release via npm `overrides`. localtunnel is only
+  loaded by the opt-in legacy Quick Tunnel fallback; the main server and Worker
+  never import axios. `npm audit` now reports zero vulnerabilities for both the
+  root package and `relay/worker`, and the 24 Dependabot alerts on the original
+  lockfile are resolved.
+- Add `test/dependencies.test.mjs`: it asserts the resolved axios version and
+  exercises localtunnel's real tunnel-metadata request against a local HTTP
+  stand-in, guarding compatibility with the override.
+
+### Changed
+
+- Test suite is now 149 tests; CI runs it on macOS with Node 24 and bundle-checks
+  the Worker on Linux.
+
 ## [1.0.0] - 2026-12-30
 
 First public release, packaged as a standalone open-source repository.
@@ -58,5 +80,6 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Shild-0040/claude-desk/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Shild-0040/claude-desk/releases/tag/v1.0.0
