@@ -10,6 +10,7 @@ reachable through a fixed-address Cloudflare Worker relay.
 
 English · [简体中文](README.zh-CN.md)
 
+[![CI](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
@@ -292,13 +293,8 @@ npx wrangler deploy --dry-run --outdir dist   # bundles the Worker locally
 
 Tests use isolated temporary directories and fake bridges; they do not read
 your real `~/.claude`, need Cloudflare credentials, or modify your running
-instance. A GitHub Actions workflow is included as
-[`.github/ci.yml.template`](.github/ci.yml.template): it runs the suite on macOS
-with Node 22 and 24 and validates the Worker bundle on Linux. GitHub only
-accepts workflow files from credentials that carry the `workflow` scope, so to
-activate it in your fork copy the template to `.github/workflows/ci.yml` (or
-rename it) and push with such a credential — for the `gh` CLI,
-`gh auth refresh -h github.com -s workflow` grants it.
+instance. CI runs the suite on macOS for Node 22 and 24 and validates the Worker
+bundle on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Security, privacy and limitations
 

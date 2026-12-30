@@ -24,8 +24,7 @@ First public release, packaged as a standalone open-source repository.
   chunking, authentication encoding and configuration validation.
 - Example configuration files, a launchd template for the macOS connector,
   MIT license, contributor and security policies, issue/PR templates and a
-  GitHub Actions CI workflow template (`.github/ci.yml.template`; copy it to
-  `.github/workflows/ci.yml` with a `workflow`-scoped credential to activate it).
+  GitHub Actions CI workflow (tests and a Worker bundle check).
 - English and Simplified Chinese documentation.
 
 ### Changed for the public release

@@ -9,6 +9,7 @@
 
 [English](README.md) · 简体中文
 
+[![CI](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
@@ -256,11 +257,8 @@ npx wrangler deploy --dry-run --outdir dist   # 在本地打包校验 Worker
 ```
 
 测试使用隔离的临时目录和假桥接服务，不会读取你真实的 `~/.claude`、不需要 Cloudflare
-凭据，也不会改动正在运行的实例。仓库附带一份 GitHub Actions 工作流模板
-[`.github/ci.yml.template`](.github/ci.yml.template)：在 macOS 上用 Node 22 与 24 跑完整套件，
-并在 Linux 上校验 Worker 打包。GitHub 只接受带有 `workflow` 权限的凭据推送工作流文件，
-所以要在你的 fork 中启用它，请把模板复制为 `.github/workflows/ci.yml` 后用具备该权限的凭据推送
-——使用 `gh` CLI 时运行 `gh auth refresh -h github.com -s workflow` 即可授予。
+凭据，也不会改动正在运行的实例。CI 在 macOS 上用 Node 22 与 24 跑完整套件，并在 Linux 上
+校验 Worker 打包（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）。
 
 ## 安全、隐私与限制
 
