@@ -1,0 +1,13 @@
+{
+  "name": "Claude Desk · 双机工作台",
+  "short_name": "Claude Desk",
+  "description": "这台 Mac 与 Windows 上的 Claude Code 会话，统一在一处查看。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#171513",
+  "theme_color": "#1b1815",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

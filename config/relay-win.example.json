@@ -1,0 +1,8 @@
+{
+  "url": "https://claude-desk-relay.<your-subdomain>.workers.dev",
+  "token": "<WIN_RELAY_TOKEN secret you set on the Worker; at least 16 characters>",
+  "origin": "http://127.0.0.1:8000",
+  "role": "win",
+  "label": "my-windows-pc",
+  "publish": false
+}

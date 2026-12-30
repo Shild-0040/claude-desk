@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" id="themeColor" content="#171513">
+  <meta name="description" content="Claude Desk：这台 Mac 与 Windows 上的 Claude Code 会话，统一在一处查看。">
+  <title>Claude Desk · 双机工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script src="/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/vendor/marked.umd.js" defer></script>
+  <script src="/vendor/purify.min.js" defer></script>
+  <script src="/vendor/highlight.min.js" defer></script>
+  <script src="/assets/desk-logic.js" defer></script>
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#transcript">跳到对话正文</a>
+
+  <div class="app" id="app">
+    <!-- ───────────── Sidebar ───────────── -->
+    <aside class="sidebar" id="sidebar" aria-label="会话导航">
+      <div class="side-head">
+        <a class="brand" href="/" id="brandHome" aria-label="Claude Desk 首页">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40"><g fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"><path d="M20 6.5v8M20 25.5v8M6.5 20h8M25.5 20h8"/><path d="m10.45 10.45 5.65 5.65M23.9 23.9l5.65 5.65M29.55 10.45 23.9 16.1M16.1 23.9l-5.65 5.65"/></g><circle cx="20" cy="20" r="4.1" fill="currentColor"/></svg>
+          </span>
+          <span class="brand-copy">
+            <span class="brand-name">Claude Desk</span>
+            <span class="brand-sub">双机工作台 <i></i> DUAL MACHINE</span>
+          </span>
+        </a>
+        <button type="button" class="icon-btn side-collapse" id="collapseBtn" aria-label="收起侧栏" title="收起侧栏 (⌘B)">
+          <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3.2"/><path d="M9.5 4.5v15"/></svg>
+        </button>
+        <button type="button" class="icon-btn side-close" id="sideCloseBtn" aria-label="关闭会话列表">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <button type="button" class="new-window-btn" id="newWindowBtn" aria-haspopup="dialog" aria-controls="newWindowModal">
+        <span class="nw-plus" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+        <span class="nw-copy"><strong>新开窗口</strong><small>在电脑上启动真实 Claude 终端</small></span>
+        <svg class="nw-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+
+      <div class="source-tabs" id="sourceTabs" role="tablist" aria-label="按来源筛选会话"></div>
+
+      <div class="search-box" role="search">
+        <svg class="search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 4.3 4.3"/></svg>
+        <input id="search" type="search" placeholder="搜索标题、工作区或模型…" aria-label="搜索会话" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <button type="button" class="search-clear" id="searchClear" aria-label="清空搜索" hidden>
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>
+        </button>
+        <kbd class="search-kbd" id="searchKbd" aria-hidden="true">⌘K</kbd>
+      </div>
+
+      <div class="list-caption">
+        <span id="listSummary">正在读取会话…</span>
+        <span class="caption-live" id="listLive"></span>
+      </div>
+
+      <nav class="session-scroll" id="sessionScroll" aria-label="会话列表">
+        <div id="sessionList" class="session-list"></div>
+      </nav>
+
+      <footer class="side-foot">
+        <div class="foot-sync" id="footSync">
+          <span class="sync-item mac"><i class="dot ok"></i><span>Mac 本机直读</span></span>
+          <span class="sync-item win" id="winSync"><i class="dot pending"></i><span>Windows 连接中</span></span>
+        </div>
+        <div class="foot-actions">
+          <button type="button" class="foot-btn" id="themeBtn" title="切换浅色 / 深色外观">
+            <svg class="ic-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>
+            <svg class="ic-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.6 8.6 0 0 1 9.8 3.8a8.6 8.6 0 1 0 10.4 10.4Z"/></svg>
+            <span id="themeLabel">浅色</span>
+          </button>
+          <button type="button" class="foot-btn" id="refreshBtn" title="立即同步两台设备">
+            <svg class="ic-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4.5v5h-5"/></svg>
+            <span>同步</span>
+          </button>
+          <button type="button" class="foot-btn leave" id="logoutBtn" title="退出登录">
+            <svg viewBox="0 0 24 24"><path d="M10 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2H10"/><path d="M14.5 8.2 18.3 12l-3.8 3.8M18 12H9.5"/></svg>
+            <span>退出</span>
+          </button>
+        </div>
+      </footer>
+    </aside>
+
+    <div class="scrim" id="scrim" aria-hidden="true"></div>
+
+    <!-- ───────────── Main stage ───────────── -->
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="top-left">
+          <button type="button" class="icon-btn mobile-menu" id="menuBtn" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h11"/></svg>
+          </button>
+          <button type="button" class="icon-btn desktop-expand" id="expandBtn" aria-label="展开侧栏" title="展开侧栏 (⌘B)">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3.2"/><path d="M9.5 4.5v15M13 10l2.2 2-2.2 2"/></svg>
+          </button>
+          <div class="crumbs" id="crumbs">
+            <span class="crumb-name">工作台</span>
+          </div>
+        </div>
+        <div class="top-right">
+          <button type="button" class="top-new-btn" id="topNewBtn" aria-haspopup="dialog" aria-controls="newWindowModal" title="新开会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新会话</span>
+          </button>
+          <button type="button" class="attention-badge" id="attentionBadge" hidden><span class="attention-dot" aria-hidden="true"></span><span id="attentionBadgeText">需要你选择</span></button>
+          <span class="live-chip" id="liveChip" hidden><i></i><span>实时同步</span></span>
+          <button type="button" class="icon-btn" id="copyLinkBtn" aria-label="复制当前会话链接" title="复制会话链接" hidden>
+            <svg viewBox="0 0 24 24"><path d="M10.2 13.8a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6l-1.3 1.3"/><path d="M13.8 10.2a4.2 4.2 0 0 0-6 0l-2.6 2.6a4.2 4.2 0 0 0 6 6l1.3-1.3"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="topThemeBtn" aria-label="切换浅色或深色外观" title="切换外观">
+            <svg class="ic-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>
+            <svg class="ic-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.6 8.6 0 0 1 9.8 3.8a8.6 8.6 0 1 0 10.4 10.4Z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="stage" id="stage" tabindex="-1">
+        <div class="boot" id="boot">
+          <span class="boot-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40"><g fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"><path d="M20 6.5v8M20 25.5v8M6.5 20h8M25.5 20h8"/><path d="m10.45 10.45 5.65 5.65M23.9 23.9l5.65 5.65M29.55 10.45 23.9 16.1M16.1 23.9l-5.65 5.65"/></g><circle cx="20" cy="20" r="4.1" fill="currentColor"/></svg>
+          </span>
+          <p class="boot-title">正在整理双机会话</p>
+          <p class="boot-sub">读取 Mac 本机记录，连接 Windows 桥接…</p>
+          <div class="boot-bar"><i></i></div>
+        </div>
+
+        <div class="fatal" id="fatal" hidden>
+          <span class="fatal-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 8v5"/><circle cx="12" cy="16.6" r=".9" fill="currentColor" stroke="none"/><path d="M10.3 4.3 2.8 17.4A2 2 0 0 0 4.5 20.4h15a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0Z"/></svg>
+          </span>
+          <h2>工作台没能打开</h2>
+          <p id="fatalText">请检查 Mac 上的服务是否仍在运行。</p>
+          <button type="button" class="action-btn primary" id="fatalRetry">重新加载</button>
+        </div>
+
+        <div class="reader" id="reader" data-accent="mac" hidden>
+          <header class="conv-header" id="convHeader"></header>
+          <div class="transcript" id="transcript" tabindex="-1"></div>
+          <footer class="transcript-end" id="transcriptEnd">
+            <span class="end-line"></span>
+            <span class="end-text" id="transcriptEndText"></span>
+            <span class="end-line"></span>
+          </footer>
+        </div>
+      </section>
+
+      <!-- Mobile instruction composer: shown only for writable Mac conversations -->
+      <section class="composer-dock" id="composerDock" aria-label="发送指令" hidden>
+        <div class="ask-panel" id="askPanel" hidden></div>
+        <div class="queue-box" id="queueBox" hidden></div>
+        <form class="composer" id="composer" novalidate autocomplete="off">
+          <div class="composer-box">
+            <textarea class="composer-input" id="composerInput" rows="1" placeholder="给这台 Mac 上的 Claude 发指令…" aria-label="给 Claude 的指令" aria-describedby="composerStatus" enterkeyhint="enter" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <button type="submit" class="send-btn" id="composerSend" aria-label="发送指令" title="发送指令" disabled>
+              <svg class="send-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.2 10.8 12 5l5.8 5.8"/></svg>
+              <span class="send-spinner" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="composer-foot">
+            <p class="composer-status" id="composerStatus" role="status" aria-live="polite" data-tone="idle"></p>
+            <span class="draft-saved" id="draftSaved" role="status" aria-live="polite" hidden></span>
+            <span class="composer-count" id="composerCount" hidden></span>
+          </div>
+        </form>
+      </section>
+      <button type="button" class="float-btn new-content" id="newContentBtn" hidden>
+        <span class="nc-dot"></span><span>有新内容</span><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+      </button>
+      <button type="button" class="float-btn to-bottom" id="toBottomBtn" aria-label="回到最新消息" title="回到最新消息" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+        <span class="tb-new" id="toBottomNew" hidden></span>
+      </button>
+    </main>
+  </div>
+
+  <div class="modal" id="newWindowModal" role="dialog" aria-modal="true" aria-labelledby="nwTitle" aria-describedby="nwLead" hidden>
+    <div class="modal-backdrop" data-nw-close></div>
+    <div class="modal-card" role="document">
+      <button type="button" class="modal-close" id="newWindowClose" aria-label="关闭新窗口对话框">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="nw-overline"><i></i>NEW TERMINAL WINDOW</div>
+      <h2 id="nwTitle">开一个新会话</h2>
+      <p class="nw-lead" id="nwLead">在电脑上打开一个真实的交互式终端窗口，手机发的话直接进入同一个进程。新开的 Claude Code 或 DeepSeek 窗口都以全权限免审批模式启动，请只用于您信任的任务。</p>
+      <div class="nw-label">在哪台电脑开</div>
+      <div class="nw-machines" role="radiogroup" aria-label="目标电脑">
+        <button type="button" class="nw-machine is-active" id="nwMachineMac" role="radio" aria-checked="true" data-machine="mac">
+          <span class="nw-machine-ic mac"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19h20"/></svg></span>
+          <span><strong>这台 Mac <em id="nwMacBadge" hidden>暂不可用</em></strong><small id="nwMacNote">完全接管 · 新窗口免逐项审批</small></span>
+        </button>
+        <button type="button" class="nw-machine" id="nwMachineWin" role="radio" aria-checked="false" data-machine="win">
+          <span class="nw-machine-ic win"><svg viewBox="0 0 24 24"><path d="M3 4.5 11 3v8.2H3zM13 2.7 21 1.5v9.7h-8zM3 13.2h8V21l-8-1.2zM13 13.2h8v9.3l-8-1.2z"/></svg></span>
+          <span><strong>Windows <em id="nwWinBadge" hidden>暂不可用</em></strong><small id="nwWinNote">Claude Code 完全接管 · DeepSeek 自动批准</small></span>
+        </button>
+      </div>
+      <div class="nw-kinds-wrap" id="nwKindsWrap" hidden>
+        <div class="nw-label" id="nwKindLabel">会话类型</div>
+        <div class="nw-kinds" id="nwKinds" role="radiogroup" aria-labelledby="nwKindLabel"></div>
+      </div>
+      <label class="nw-label" for="nwCwd">工作目录</label>
+      <div class="nw-select-wrap">
+        <select id="nwCwd" aria-describedby="nwHint"></select>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+      <p class="nw-hint" id="nwHint">只列出已信任或 Windows 桥允许的工作目录，避免新窗口停在文件夹授权提示上。</p>
+      <p class="nw-error" id="nwError" role="alert" hidden></p>
+      <div class="nw-actions">
+        <button type="button" class="nw-cancel" id="nwCancel">取消</button>
+        <button type="button" class="nw-create" id="nwCreate"><span class="nw-create-label">在 Mac 上打开窗口</span><span class="nw-create-spin" aria-hidden="true"></span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename a conversation (display title only) -->
+  <div class="modal" id="renameModal" role="dialog" aria-modal="true" aria-labelledby="renameTitle" aria-describedby="renameLead" hidden>
+    <div class="modal-backdrop" data-rename-close></div>
+    <div class="modal-card rename-card" role="document">
+      <button type="button" class="modal-close" id="renameClose" aria-label="关闭改名对话框">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="nw-overline"><i></i>RENAME WINDOW</div>
+      <h2 id="renameTitle">给窗口改名</h2>
+      <p class="nw-lead" id="renameLead">只改手机和网页里显示的名称，不会重命名电脑终端里的窗口，也不会动对话内容。</p>
+      <form class="rename-form" id="renameForm" novalidate autocomplete="off">
+        <label class="nw-label" for="renameInput">窗口名称</label>
+        <div class="rename-field">
+          <input class="rename-input" id="renameInput" name="title" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="例如：周报核对" aria-describedby="renameHint renameCount">
+          <span class="rename-count" id="renameCount" aria-hidden="true">0 / 48</span>
+        </div>
+        <div class="rename-meta">
+          <p class="rename-hint" id="renameHint">最多 48 个字。留空保存会恢复自动命名。</p>
+          <button type="button" class="rename-reset" id="renameReset" hidden>恢复自动命名</button>
+        </div>
+        <p class="nw-error" id="renameError" role="alert" hidden></p>
+        <div class="nw-actions">
+          <button type="button" class="nw-cancel" id="renameCancel">取消</button>
+          <button type="submit" class="nw-create rename-save" id="renameSave"><span class="nw-create-label" id="renameSaveLabel">保存名称</span><span class="nw-create-spin" aria-hidden="true"></span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Per-conversation actions opened from the sidebar "⋯" -->
+  <div class="modal" id="rowMenuModal" role="dialog" aria-modal="true" aria-labelledby="rowMenuTitle" hidden>
+    <div class="modal-backdrop" data-rowmenu-close></div>
+    <div class="modal-card row-menu-card" role="document">
+      <button type="button" class="modal-close" id="rowMenuDismiss" aria-label="关闭窗口操作面板">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="nw-overline"><i></i>WINDOW ACTIONS</div>
+      <h2 id="rowMenuTitle">窗口操作</h2>
+      <div class="row-menu-target">
+        <span class="row-menu-label">当前窗口</span>
+        <strong id="rowMenuName"></strong>
+        <small id="rowMenuMeta"></small>
+      </div>
+      <div class="row-menu-list">
+        <button type="button" class="row-menu-item" id="rowMenuRename">
+          <span class="rm-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m14.8 5.2 4 4M4.5 19.5l1-4.6L16.2 4.2a1.6 1.6 0 0 1 2.3 0l1.3 1.3a1.6 1.6 0 0 1 0 2.3L9.1 18.5l-4.6 1Z"/></svg></span>
+          <span class="rm-copy"><strong>重命名</strong><small id="rowMenuRenameNote">只改手机和网页里的显示名</small></span>
+          <svg class="rm-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <button type="button" class="row-menu-item danger" id="rowMenuCloseWin" hidden>
+          <span class="rm-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.4v8.4"/><path d="M7.1 6.1a7.3 7.3 0 1 0 9.8 0"/></svg></span>
+          <span class="rm-copy"><strong>关闭窗口</strong><small id="rowMenuCloseNote">结束这个受管窗口，对话记录会保留</small></span>
+        </button>
+        <p class="row-menu-note" id="rowMenuNote" hidden></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Destructive confirmation for closing a managed Mac window -->
+  <div class="modal" id="closeModal" role="dialog" aria-modal="true" aria-labelledby="closeTitle" aria-describedby="closeLead" hidden>
+    <div class="modal-backdrop" data-close-close></div>
+    <div class="modal-card close-card" role="document">
+      <button type="button" class="modal-close" id="closeDismiss" aria-label="关闭关闭确认对话框">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="nw-overline"><i></i>CLOSE WINDOW</div>
+      <h2 id="closeTitle">关闭这个窗口？</h2>
+      <p class="nw-lead" id="closeLead">窗口会在这台 Mac 上结束并退出，没保存的终端状态可能丢失。</p>
+      <div class="close-target">
+        <span class="close-target-label">将关闭的窗口</span>
+        <strong id="closeTargetName"></strong>
+        <small id="closeTargetMeta"></small>
+      </div>
+      <p class="close-keep"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19 6.9"/></svg><span>手机上的对话记录会保留。之后仍能查看历史，也可以再发消息，按原会话重新打开受管窗口。</span></p>
+      <p class="nw-error" id="closeError" role="alert" hidden></p>
+      <div class="nw-actions">
+        <button type="button" class="nw-cancel" id="closeCancel">保留窗口</button>
+        <button type="button" class="nw-create close-confirm" id="closeConfirm"><span class="close-confirm-label" id="closeConfirmLabel">确认关闭窗口</span><span class="nw-create-spin" aria-hidden="true"></span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="查看图片" hidden>
+    <button type="button" class="lb-close" id="lightboxClose" aria-label="关闭预览">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <figure class="lb-figure">
+      <img id="lightboxImg" alt="">
+      <figcaption id="lightboxCap"></figcaption>
+    </figure>
+  </div>
+
+  <noscript><div class="noscript">Claude Desk 需要启用 JavaScript 才能查看会话。</div></noscript>
+</body>
+</html>

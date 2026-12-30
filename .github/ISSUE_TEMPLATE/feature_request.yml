@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest an improvement or a new capability.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Claude Desk. Please describe the problem first, then the change you have in mind.
+        Do not include credentials, private transcripts or other people's personal data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your workflow and where it hurts today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should happen? If you have alternatives, list them too.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mobile / web UI
+        - Local server or terminal integration
+        - Relay Worker or connector
+        - DeepSeek Harness adapter
+        - Documentation / packaging / tests
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Existing tools, workarounds or designs you have tried.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional. Mockups, links, constraints. Remember this issue is public.
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I agree to follow the project's Code of Conduct and have not included secrets or personal data.
+          required: true

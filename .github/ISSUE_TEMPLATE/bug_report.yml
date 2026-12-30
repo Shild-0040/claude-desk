@@ -1,0 +1,83 @@
+name: Bug report
+description: Report something that does not work as documented.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+
+        **Never paste passcodes, password hashes, tokens, cookies, transcripts, extracted images or personal paths.**
+        Replace them with `<redacted>` and describe the shape of the problem instead.
+        Security vulnerabilities belong in a private report — see [SECURITY.md](https://github.com/Shild-0040/claude-desk/blob/main/SECURITY.md).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Local server / web UI on macOS
+        - Cloudflare Worker relay
+        - Relay connector (macOS)
+        - Relay connector (Windows)
+        - DeepSeek Harness adapter
+        - Optional Windows bridge integration
+        - Documentation or packaging
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Release tag or short commit SHA you are running.
+      placeholder: "1.0.0 or a1b2c3d"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS version, Node.js version, browser/phone, tmux version, whether the relay or local access is involved. No personal identifiers.
+      placeholder: |
+        macOS 15.x, Node 22.x, Safari on iOS 18
+        Relay: local wrangler dev / deployed Worker
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact error code or message you saw, with secrets redacted.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal sequence that consistently shows the problem.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks already tried
+      description: Optional. For example `npm test` result, `npm run test` output summary, relay status JSON with labels removed, `logs/relay.log` lines with codes only.
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I removed all credentials, personal data and transcript content from this report.
+          required: true
+        - label: This is not a security vulnerability (those go through private reporting).
+          required: true

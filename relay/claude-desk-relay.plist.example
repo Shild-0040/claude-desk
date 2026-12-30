@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Claude Desk relay connector — launchd user agent template.
+
+  Copy to ~/Library/LaunchAgents/<Label>.plist, replace every __PLACEHOLDER__
+  with an absolute path on your machine, then load it:
+
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<Label>.plist
+
+  Find your node binary with `command -v node`. The connector reads
+  <checkout>/config/relay.json unless you pass --config.
+  See relay/README.md for details and how to unload or restart the job.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.claudedesk.relay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE_BIN__</string>
+    <string>__CHECKOUT__/scripts/relay-connector.mjs</string>
+  </array>
+  <key>WorkingDirectory</key><string>__CHECKOUT__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>NODE_ENV</key><string>production</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <!-- 063 octal: connector logs and state files default to owner-only (0600). -->
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>__CHECKOUT__/logs/relay.out.log</string>
+  <key>StandardErrorPath</key><string>__CHECKOUT__/logs/relay.err.log</string>
+</dict>
+</plist>

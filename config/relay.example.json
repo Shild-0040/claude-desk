@@ -1,0 +1,8 @@
+{
+  "url": "https://claude-desk-relay.<your-subdomain>.workers.dev",
+  "token": "<RELAY_TOKEN secret you set on the Worker; at least 16 characters>",
+  "origin": "http://127.0.0.1:8787",
+  "role": "mac",
+  "label": "my-mac",
+  "publish": true
+}

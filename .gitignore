@@ -1,0 +1,38 @@
+# Local configuration and credentials — never commit these.
+/config/secrets.json
+/config/relay.json
+/config/relay-win.json
+/config/cloudflare-tunnel.json
+/config/app.json
+/config/*.key
+/config/*.bak*
+/config/*.local.json
+.env
+.env.*
+!.env.example
+
+# Runtime state, transcripts, caches, extracted media and logs.
+/data/
+/logs/
+/backups/
+*.log
+
+# Dependencies and build output.
+/node_modules/
+/relay/worker/node_modules/
+/relay/worker/.wrangler/
+/relay/worker/.dev.vars
+/relay/worker/dist/
+/dist/
+/coverage/
+
+# Local binaries: install cloudflared yourself if you use the legacy tunnel script.
+/bin/cloudflared
+/bin/cloudflared.exe
+
+# Editors and operating systems.
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

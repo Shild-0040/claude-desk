@@ -1,0 +1,40 @@
+{
+  "name": "claude-desk",
+  "version": "1.0.0",
+  "description": "Self-hosted web console for steering live Claude Code and DeepSeek Harness terminal windows on macOS and Windows from your phone, with a fixed-address Cloudflare Worker relay.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "serve": "node server.mjs",
+    "relay": "node scripts/relay-connector.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "localtunnel": "2.0.2"
+  },
+  "license": "MIT",
+  "author": "Shild-0040 (https://github.com/Shild-0040)",
+  "homepage": "https://github.com/Shild-0040/claude-desk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Shild-0040/claude-desk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Shild-0040/claude-desk/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "deepseek-harness",
+    "terminal",
+    "mobile",
+    "remote-control",
+    "cloudflare-worker",
+    "durable-objects",
+    "websocket",
+    "self-hosted",
+    "tmux"
+  ]
+}
