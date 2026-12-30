@@ -293,8 +293,8 @@ npx wrangler deploy --dry-run --outdir dist   # bundles the Worker locally
 
 Tests use isolated temporary directories and fake bridges; they do not read
 your real `~/.claude`, need Cloudflare credentials, or modify your running
-instance. CI runs the suite on macOS for Node 22 and 24 and validates the Worker
-bundle on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml).
+instance. CI runs the suite on macOS with Node 24 and validates the Worker bundle
+on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Security, privacy and limitations
 

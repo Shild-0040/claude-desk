@@ -257,7 +257,7 @@ npx wrangler deploy --dry-run --outdir dist   # 在本地打包校验 Worker
 ```
 
 测试使用隔离的临时目录和假桥接服务，不会读取你真实的 `~/.claude`、不需要 Cloudflare
-凭据，也不会改动正在运行的实例。CI 在 macOS 上用 Node 22 与 24 跑完整套件，并在 Linux 上
+凭据，也不会改动正在运行的实例。CI 在 macOS 上用 Node 24 跑完整套件，并在 Linux 上
 校验 Worker 打包（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）。
 
 ## 安全、隐私与限制

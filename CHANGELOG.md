@@ -24,7 +24,7 @@ First public release, packaged as a standalone open-source repository.
   chunking, authentication encoding and configuration validation.
 - Example configuration files, a launchd template for the macOS connector,
   MIT license, contributor and security policies, issue/PR templates and a
-  GitHub Actions CI workflow (tests and a Worker bundle check).
+  GitHub Actions CI workflow (tests on macOS with Node 24, Worker bundle check on Linux).
 - English and Simplified Chinese documentation.
 
 ### Changed for the public release
