@@ -31,8 +31,8 @@ no test framework. On a healthy checkout all tests pass without network access
 and without touching the real `~/.claude` directory; tests create fixtures in
 temporary directories.
 
-To run your own instance use `npm start` after creating `config/secrets.json`.
-Tests never need your production config.
+To run your own instance, create the local configuration with `npm run setup`
+(start it with `npm start`). Tests never need your production config.
 
 ### Relay Worker
 
@@ -63,6 +63,7 @@ for real is described in [relay/README.md](relay/README.md). Do not commit
 | `relay/shared/protocol.mjs` | Binary framing shared by Worker and connector |
 | `relay/worker/` | Cloudflare Worker + SQLite-backed Durable Object |
 | `scripts/relay-connector.mjs` | Outbound connector that links the Worker to the local server |
+| `scripts/setup.mjs` | First-run helper that writes `config/secrets.json` |
 | `scripts/tunnel*.mjs` | Legacy Quick Tunnel supervisor (optional, unstable) |
 | `test/` | Node test-runner suites mirroring the modules above |
 

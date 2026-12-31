@@ -653,9 +653,23 @@ export async function createDesk({
   return { server, vault, remote, outbox: runner, titles, tokens, throttle, start, close, handler, native: nativeBridge, startNative };
 }
 
+const invalidSecrets = (detail) => Object.assign(new Error(`config/secrets.json ${detail}. Re-run "npm run setup -- --force" to create a valid file.`), { code: 'secrets_invalid' });
+
 export async function loadSecrets(root = ROOT) {
   const file = path.join(root, 'config', 'secrets.json');
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    // A plain ENOENT gives a first-time user nothing to act on; name the fix instead.
+    if (e.code === 'ENOENT') throw Object.assign(new Error('config/secrets.json not found. Run "npm run setup" to create it.'), { code: 'secrets_missing' });
+    throw e;
+  }
+  let s;
+  try { s = JSON.parse(raw); } catch { throw invalidSecrets('is not valid JSON'); }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) throw invalidSecrets('must contain a JSON object');
+  if (typeof s.passHash !== 'string' || !s.passHash || typeof s.sessionSecret !== 'string' || s.sessionSecret.length < 32) {
+    throw invalidSecrets('needs a passHash and a sessionSecret of at least 32 characters');
+  }
   return { ...s, remoteBaseUrl: process.env.CW_BASE_URL || s.remoteBaseUrl || DEFAULT_REMOTE };
 }
 

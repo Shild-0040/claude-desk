@@ -73,7 +73,8 @@ the number of in-flight requests. Do not put secrets or personal identifiers in
 - Use a long, unique passcode. Only its scrypt hash is stored in
   `config/secrets.json`.
 - Generate `sessionSecret` and relay tokens with a CSPRNG, for example
-  `openssl rand -hex 32`.
+  `openssl rand -hex 32`. `npm run setup` does this for `config/secrets.json`
+  and stores only the scrypt hash of the passcode.
 - Keep `config/` at mode `0700` and its files at `0600`. The server sets a
   restrictive umask so runtime files are private by default. Never commit real
   configuration; only `*.example.json` files belong in Git.

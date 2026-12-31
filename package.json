@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.mjs",
     "serve": "node server.mjs",
+    "setup": "node scripts/setup.mjs",
     "relay": "node scripts/relay-connector.mjs",
     "test": "node --test test/*.test.mjs"
   },
