@@ -6,6 +6,13 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- CI: upgrade `actions/checkout` from v4 to v7 and `actions/setup-node` from v4
+  to v7 (Dependabot PRs #1 and #2). The macOS test job and the Linux Worker
+  bundle check both pass on the combined upgrade. No runtime code or package
+  contents changed.
+
 ## [1.0.1] - 2026-12-30
 
 Patch release for a dependency security advisory in the optional legacy tunnel
