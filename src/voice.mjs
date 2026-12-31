@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const VOICE_DEFAULT_MODEL = 'ggml-large-v3-turbo-q5_0.bin';
 export const VOICE_MODEL_CANDIDATES = Object.freeze([
@@ -65,6 +67,13 @@ export function resolveVoiceConfig(raw = {}, { home = os.homedir(), env = proces
     prompt: r.prompt === null ? '' : (typeof r.prompt === 'string' ? r.prompt : VOICE_DEFAULT_PROMPT),
     threads: Math.round(num(r.threads, 4, 1, 32)),
     transcribeTimeoutMs: Math.round(num(r.transcribeTimeoutMs, 60000, 1000, 300000)),
+    // Time allowed for a started engine to answer its first health check. Metal shader
+    // compilation on a cold Mac can take tens of seconds; a running call falls back quickly.
+    warmTimeoutMs: Math.round(num(r.warmTimeoutMs, 30000, 250, 120000)),
+    // Optional fixed port for the loopback recogniser. 0 picks a free port per start.
+    serverPort: Math.round(num(r.serverPort, 0, 0, 65535)),
+    serverBin: typeof r.serverBin === 'string' && r.serverBin.trim() ? r.serverBin.trim() : null,
+    warmServer: r.warmServer !== false,
     sayBin: r.sayBin || env.CD_SAY_BIN || '/usr/bin/say',
     ttsVoice: typeof r.ttsVoice === 'string' && r.ttsVoice.trim() ? r.ttsVoice.trim().slice(0, 60) : (env.CD_VOICE_TTS || 'Tingting'),
     ttsRate: Math.round(num(r.ttsRate, 200, 120, 300)),
@@ -77,6 +86,54 @@ export function resolveVoiceConfig(raw = {}, { home = os.homedir(), env = proces
 }
 
 const HALLUCINATION = /^[\[(（【<]\s*(blank[_\s]?audio|silence|silent|music|音乐|静音|no speech|inaudible|applause|掌声|笑声|laughter|sighs?|coughs?| coughing|clicking|typing|键盘声|敲击声)\s*[\])）】>]$/i;
+// Boilerplate whisper is known to invent on silent, noisy or music-like audio. A transcript
+// starting with one is kept for review, never sent on as the user's words automatically.
+const HALLUCINATION_PHRASES = /^(请不吝点赞|点赞[，、,\s]*(订阅|关注)|字幕(志愿者|提供者?|由|制作|作成|转载)|谢谢(大家|您的)?(观看|收看)|感谢(大家|您的)?(观看|收看)|订阅[，、,\s]*转发|(感谢|谢谢)(收看|聆听)|Amara\.org|请订阅|下期再见|明镜与点点栏目)/i;
+
+/**
+ * Pure: decide whether a transcript is safe to treat as the user's words.
+ * whisper.cpp reports one segment per 30-second window when timestamps are off.
+ * On a short, unclear or mostly noise recording it can invent boilerplate or repeat the
+ * same syllable to fill the window. Weak token scores, boilerplate and repetition (including
+ * a tiny loop like "的鱼、的鱼、的鱼") are kept for a person to check instead of being sent.
+ * CLI fallback has no token scores; it still gets the repetition checks, and is marked unscored.
+ */
+export function assessTranscript(raw, meta = {}) {
+  const text = normalizeTranscript(raw);
+  const segs = Array.isArray(meta.segments) ? meta.segments : [];
+  const punct = /[\s，。！？、,.!?；;：:""''“”‘’()（）…—\-]/g;
+  const compact = text.replace(punct, '');
+  if (!text || !compact) return { text, reliable: false, reason: 'empty', confidence: null };
+  const probs = [];
+  for (const w of (Array.isArray(meta.words) ? meta.words : [])) {
+    if (w && typeof w.probability === 'number' && Number.isFinite(w.probability) && /[\p{L}\p{N}]/u.test(String(w.word || ''))) probs.push(w.probability);
+  }
+  const avgLogprobs = segs.map(s => Number(s && s.avg_logprob)).filter(Number.isFinite);
+  const noSpeech = segs.map(s => Number(s && s.no_speech_prob)).filter(Number.isFinite);
+  const detail = {
+    words: probs.length, avgLogprob: avgLogprobs.length ? avgLogprobs.reduce((a, b) => a + b, 0) / avgLogprobs.length : null,
+    minLogprob: avgLogprobs.length ? Math.min(...avgLogprobs) : null,
+    meanWordProb: probs.length ? probs.reduce((a, b) => a + b, 0) / probs.length : null,
+    minWordProb: probs.length ? Math.min(...probs) : null,
+    maxNoSpeech: noSpeech.length ? Math.max(...noSpeech) : null,
+  };
+  // A known phantom line or a loop of the same phrase is never trustworthy without a human checking it.
+  const scored = detail.words > 0 || detail.avgLogprob != null;
+  if (HALLUCINATION_PHRASES.test(compact)) return { text, reliable: false, reason: 'filler', scored, ...detail };
+  const units = text.split(/[，。！？、,.!?；;\n]+/).map(x => x.replace(punct, '')).filter(Boolean);
+  if (units.length >= 3 && new Set(units).size === 1) return { text, reliable: false, reason: 'repeat', scored, ...detail };
+  if (compact.length >= 12) {
+    // "的鱼" repeated over and over inside one run of text.
+    for (let n = 2; n <= 6; n++) {
+      const re = new RegExp(`^(.{${n}})\\1{3,}$`, 'u');
+      if (re.test(compact)) return { text, reliable: false, reason: 'repeat', scored, ...detail };
+    }
+  }
+  if (!scored) return { text, reliable: true, reason: null, scored: false, ...detail };
+  if (detail.meanWordProb != null && detail.meanWordProb < 0.70) return { text, reliable: false, reason: 'uncertain', scored: true, ...detail };
+  if (detail.avgLogprob != null && detail.avgLogprob < -0.75) return { text, reliable: false, reason: 'uncertain', scored: true, ...detail };
+  return { text, reliable: true, reason: null, scored: true, ...detail };
+}
 
 /** Pure: clean whisper output into the text a person would have typed. */
 export function normalizeTranscript(raw) {
@@ -160,6 +217,19 @@ export class VoiceService {
     this.children = new Set();
     this._sttChain = Promise.resolve();
     this._closed = false;
+    this._server = null; // warm loopback whisper-server
+    this._serverKey = '';
+    this._starting = null;
+    this._lastStop = 0;
+    this.timings = { last: null };
+    // Pop the engine into memory at boot so the first sentence does not have to load it.
+    // Tests inject warmServer:false (or no whisper-server next to their fake CLI) to opt out.
+    if (this.config.enabled && this.config.warmServer !== false) {
+      try {
+        const r = this._resolve();
+        if (r.stt.warm && r.stt.available) this._warm(r.stt).catch(() => {});
+      } catch { /* offline stays offline */ }
+    }
   }
 
   _resolve() {
@@ -181,10 +251,18 @@ export class VoiceService {
     }
     const ffmpegBin = c.enabled ? findExecutable(c.ffmpegBin || 'ffmpeg', { home: this.home, env: this.env }) : null;
     const sayBin = c.enabled ? findExecutable(c.sayBin, { home: this.home, env: this.env }) : null;
+    // A warm recogniser is optional: whisper-server sits beside whisper-cli in whisper.cpp.
+    // If it cannot be started, transcription falls back to the CLI with the same model.
+    let serverBin = null;
+    if (c.enabled && c.warmServer !== false && whisperBin) {
+      if (c.serverBin) serverBin = findExecutable(c.serverBin, { home: this.home, env: this.env });
+      else if (path.basename(whisperBin) === 'whisper-cli') { const sibling = path.join(path.dirname(whisperBin), 'whisper-server'); if (isExec(sibling)) serverBin = sibling; }
+    }
+    const warm = !!(serverBin && modelPath && this.env.CD_VOICE_WARM !== '0');
     const sttReason = !c.enabled ? 'disabled' : !whisperBin ? 'whisper_missing' : !modelPath ? 'model_missing' : null;
     const ttsReason = !c.enabled ? 'disabled' : !sayBin ? 'tts_unavailable' : null;
     return {
-      stt: { available: !sttReason, engine: 'whisper.cpp', reason: sttReason, whisperBin, modelPath, model: modelPath ? path.basename(modelPath) : null, ffmpegBin },
+      stt: { available: !sttReason, engine: 'whisper.cpp', reason: sttReason, whisperBin, modelPath, model: modelPath ? path.basename(modelPath) : null, ffmpegBin, warm, serverBin },
       tts: { available: !ttsReason, engine: 'macos-say', reason: ttsReason, sayBin, voice: c.ttsVoice },
     };
   }
@@ -195,7 +273,7 @@ export class VoiceService {
     return {
       ok: true,
       enabled: c.enabled,
-      stt: { available: r.stt.available, engine: r.stt.engine, reason: r.stt.reason, model: r.stt.model, ffmpeg: !!r.stt.ffmpegBin },
+      stt: { available: r.stt.available, engine: r.stt.engine, reason: r.stt.reason, model: r.stt.model, ffmpeg: !!r.stt.ffmpegBin, warm: r.stt.warm, warmState: !r.stt.warm ? 'off' : this._server?.ready ? 'ready' : this._starting ? 'starting' : (this._server?.failed || this._lastStop) ? 'fallback' : 'idle' },
       tts: { available: r.tts.available, engine: r.tts.engine, reason: r.tts.reason, voice: r.tts.voice },
       limits: { maxAudioSeconds: c.maxAudioSeconds, maxAudioBytes: c.maxAudioBytes, maxSpeakChars: c.maxSpeakChars },
       inbox: { count: this.inbox.count },
@@ -231,41 +309,176 @@ export class VoiceService {
     return job;
   }
 
-  async _transcribeNow(inputPath, { ext = '.wav', language = null }) {
+  _log(msg) { try { (this.logger || (() => {}))(msg); } catch { /* logging must not break voice */ } }
+
+  /** Start (or reuse) the loopback recogniser. One at a time; callers await readiness. */
+  _warm(stt) {
+    const c = this.config;
+    const key = `${stt.serverBin}|${stt.modelPath}|${c.threads}|${c.language}`;
+    const s0 = this._server;
+    if (s0 && s0.ready && this._serverKey === key && !s0.failed && s0.child.exitCode === null) return Promise.resolve(s0);
+    if (this._starting) return this._starting;
+    if (this._closed || !stt.warm || stt.reason) return Promise.resolve(null);
+    if (this._server) this._stopServer();
+    this._serverKey = key;
+    const run = (async () => {
+      const port = await this._freePort(c.serverPort);
+      if (!port || this._closed) return null;
+      const args = ['-m', stt.modelPath, '--host', '127.0.0.1', '--port', String(port), '-t', String(c.threads), '-l', c.language, '-nt', '-sns'];
+      let child;
+      try { child = spawn(stt.serverBin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }); }
+      catch { this._log('voice warm start failed; using whisper-cli'); return null; }
+      const server = { child, port, ready: false, failed: false, stderr: '' };
+      this.children.add(child);
+      child.stderr.on('data', d => { if (server.stderr.length < 4000) server.stderr += d.toString('utf8'); });
+      child.on('error', () => { server.failed = true; });
+      child.on('exit', () => {
+        this.children.delete(child); server.ready = false;
+        if (this._server === server) { server.failed = true; this._lastStop = Date.now(); }
+      });
+      this._server = server;
+      const deadline = Date.now() + c.warmTimeoutMs;
+      while (!this._closed && Date.now() < deadline && !server.failed && child.exitCode === null) {
+        if (server.stderr.includes('server is listening') || await this._healthy(port)) {
+          server.ready = true; this._log(`voice warm recogniser ready on loopback :${port}`); return server;
+        }
+        await sleep(40);
+      }
+      if (this._server === server) { this._stopServer(); this._log('voice warm recogniser did not start; using whisper-cli'); }
+      return null;
+    })().finally(() => { if (this._starting === run) this._starting = null; });
+    this._starting = run;
+    return run;
+  }
+
+  _freePort(wanted) {
+    return new Promise((resolve) => {
+      if (wanted) { resolve(wanted); return; }
+      const srv = net.createServer();
+      srv.once('error', () => resolve(0));
+      srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); });
+    });
+  }
+
+  async _healthy(port) {
+    if (!port) return false;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(400) });
+      if (!res.ok) return false;
+      await res.arrayBuffer();
+      return true;
+    } catch { return false; }
+  }
+
+  _stopServer() {
+    const s = this._server;
+    if (!s) return;
+    this._server = null;
+    s.ready = false; s.failed = true;
+    try { s.child.kill('SIGTERM'); } catch { /* gone */ }
+    this._lastStop = Date.now();
+  }
+
+  /** Ask the resident model to transcribe one in-memory WAV. Returns null to fall back to the CLI. */
+  async _transcribeWarm(stt, wav, language) {
+    const c = this.config;
+    const t0 = Date.now();
+    let server;
+    try { server = await this._warm(stt); } catch { server = null; }
+    if (!server || !server.ready) return null;
+    const form = new FormData();
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'utterance.wav');
+    // verbose_json carries per-token and per-segment scores, needed to tell a confidence from a guess.
+    form.append('response_format', 'verbose_json');
+    form.append('language', language || c.language);
+    if (c.prompt) form.append('prompt', c.prompt);
+    form.append('temperature', '0.0');
+    form.append('temperature_inc', '0.0');
+    let res = null;
+    try {
+      res = await fetch(`http://127.0.0.1:${server.port}/inference`, { method: 'POST', body: form, signal: AbortSignal.timeout(Math.min(c.transcribeTimeoutMs, 20000)) });
+    } catch (e) {
+      this._log(`voice warm request failed (${e?.name || 'network'}); using whisper-cli`);
+      if (this._server === server) this._stopServer();
+      return null;
+    }
+    let data = null;
+    try { data = await res.json(); } catch { /* handled below */ }
+    if (!res.ok || !data || typeof data.text !== 'string') {
+      this._log(`voice warm request rejected (HTTP ${res.status}); using whisper-cli`);
+      return null;
+    }
+    const segments = Array.isArray(data.segments) ? data.segments : [];
+    const words = segments.flatMap(s => Array.isArray(s?.words) ? s.words : []);
+    return { raw: data.text, segments, words, engine: 'whisper-server', ms: Date.now() - t0 };
+  }
+
+  /** Bring one finished recording to 16 kHz mono PCM16, the layout whisper expects. */
+  async _toWav(inputPath, ext, r) {
+    let buf;
+    try { buf = fs.readFileSync(inputPath); } catch { throw new VoiceError(400, 'audio_decode_failed'); }
+    if (ext === '.wav' && buf.length > 44 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WAVE'
+      && buf.readUInt16LE(20) === 1 && buf.readUInt16LE(22) === 1 && buf.readUInt32LE(24) === 16000 && buf.readUInt16LE(34) === 16) {
+      return { buf, converted: false };
+    }
+    if (!r.stt.ffmpegBin) throw new VoiceError(503, 'ffmpeg_missing');
+    const out = path.join(this.inbox.tmpDir, `conv-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`);
+    try {
+      const res = await this._spawn(r.stt.ffmpegBin, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', out], { timeoutMs: 30000 });
+      if (res.code !== 0 || !isFile(out)) { if (res.code !== 0 && res.stderr) this._log(`voice ffmpeg failed: ${res.stderr.slice(0, 300)}`); throw new VoiceError(400, 'audio_decode_failed'); }
+      return { buf: fs.readFileSync(out), converted: true };
+    } finally { try { fs.unlinkSync(out); } catch { /* already gone */ } }
+  }
+
+  /** One whisper-cli process for one sentence. Fallback when the resident engine is unavailable. */
+  async _transcribeCli(r, inputPath, { ext, language, started }) {
+    const c = this.config;
+    const run = async (file) => {
+      const args = ['-m', r.stt.modelPath, '-f', file, '-l', language || c.language, '-t', String(c.threads), '-nt', '-np'];
+      if (c.prompt) args.push('--prompt', c.prompt);
+      return this._spawn(r.stt.whisperBin, args, { timeoutMs: c.transcribeTimeoutMs });
+    };
+    const tmpNames = [];
+    const writeTmp = (buf) => { const p = path.join(this.inbox.tmpDir, `norm-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`); fs.writeFileSync(p, buf, { mode: 0o600 }); tmpNames.push(p); return p; };
+    try {
+      let file = inputPath;
+      let converted = false;
+      if (ext !== '.wav') { const w = await this._toWav(inputPath, ext, r); file = writeTmp(w.buf); converted = w.converted; }
+      let res = await run(file);
+      if (res.code !== 0 && ext === '.wav' && r.stt.ffmpegBin) {
+        // Not every RIFF/WAVE upload is a layout whisper likes; let ffmpeg normalise once before giving up.
+        const w = await this._toWav(inputPath, '.normalise', r).catch(() => null);
+        if (w) { file = writeTmp(w.buf); converted = w.converted; res = await run(file); }
+      }
+      if (res.code !== 0) {
+        this._log(`voice whisper failed (${res.code ?? res.signal}): ${String(res.stderr).slice(0, 300).replace(/\s+/g, ' ')}`);
+        throw new VoiceError(502, 'transcribe_failed');
+      }
+      return { raw: res.stdout, segments: [], words: [], engine: 'whisper-cli', ms: Date.now() - started, converted };
+    } finally { for (const t of tmpNames) { try { fs.unlinkSync(t); } catch { /* already gone */ } } }
+  }
+
+  async _transcribeNow(inputPath, { ext = '.wav', language = null } = {}) {
     const c = this.config;
     const r = this._resolve();
     if (!r.stt.available) throw new VoiceError(503, r.stt.reason || 'stt_unavailable');
-    const temps = [];
-    const convert = async () => {
-      if (!r.stt.ffmpegBin) throw new VoiceError(503, 'ffmpeg_missing');
-      const out = path.join(this.inbox.tmpDir, `conv-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`);
-      temps.push(out);
-      const res = await this._spawn(r.stt.ffmpegBin, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', out], { timeoutMs: 30000 });
-      if (res.code !== 0 || !isFile(out)) { if (res.code !== 0 && res.stderr) this.logger?.(`voice ffmpeg failed: ${res.stderr.slice(0, 300)}`); throw new VoiceError(400, 'audio_decode_failed'); }
-      return out;
-    };
-    try {
-      let wavPath;
-      if (ext === '.wav') wavPath = inputPath; else wavPath = await convert();
-      const run = async (file) => {
-        const args = ['-m', r.stt.modelPath, '-f', file, '-l', language || c.language, '-t', String(c.threads), '-nt', '-np'];
-        if (c.prompt) args.push('--prompt', c.prompt);
-        return this._spawn(r.stt.whisperBin, args, { timeoutMs: c.transcribeTimeoutMs });
-      };
-      let res = await run(wavPath);
-      if (res.code !== 0 && ext === '.wav' && r.stt.ffmpegBin && !temps.length) {
-        // Not every RIFF/WAVE upload is a layout whisper-cli likes; let ffmpeg normalise once before giving up.
-        wavPath = await convert();
-        res = await run(wavPath);
-      }
-      if (res.code !== 0) {
-        this.logger?.(`voice whisper failed (${res.code ?? res.signal}): ${String(res.stderr).slice(0, 300).replace(/\s+/g, ' ')}`);
-        throw new VoiceError(502, 'transcribe_failed');
-      }
-      return { text: normalizeTranscript(res.stdout), raw: res.stdout };
-    } finally {
-      for (const t of temps) { try { fs.unlinkSync(t); } catch { /* already gone */ } }
+    const started = Date.now();
+    // Warm the model for the next sentence. A genuinely cold desk waits here once (or on boot);
+    // an engine that is running is reused, and one that just failed is skipped in favour of CLI.
+    if (r.stt.warm && ext === '.wav' && !(this._server && this._server.ready) && !(this._lastStop && Date.now() - this._lastStop < 8000)) {
+      try { await this._warm(r.stt); } catch { /* falls back to CLI */ }
     }
+    let warm = null;
+    if (r.stt.warm && this._server && this._server.ready) {
+      let wav = null;
+      try { wav = await this._toWav(inputPath, ext, r); } catch (e) { if (ext !== '.wav') throw e; }
+      if (wav) { warm = await this._transcribeWarm(r.stt, wav.buf, language); if (warm) warm.converted = wav.converted; }
+    }
+    if (!warm) warm = await this._transcribeCli(r, inputPath, { ext, language, started });
+    const assessed = assessTranscript(warm.raw, warm);
+    const timing = { engine: warm.engine, decodeMs: warm.ms, totalMs: Date.now() - started, converted: !!warm.converted };
+    this.timings.last = timing;
+    return { text: assessed.text, raw: warm.raw, reliable: assessed.reliable, reason: assessed.reliable ? null : assessed.reason, confidence: assessed.meanWordProb, timing };
   }
 
   async speak(rawText, { voice = null, rate = null } = {}) {
@@ -316,6 +529,7 @@ export class VoiceService {
 
   close() {
     this._closed = true;
+    if (this._server) this._stopServer();
     for (const child of this.children) { try { child.kill('SIGTERM'); } catch { /* gone */ } }
     this.children.clear();
   }

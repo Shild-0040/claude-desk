@@ -294,7 +294,7 @@ export async function createDesk({
     if (idParam !== null && !/^v_[0-9a-f]{16}$/.test(idParam)) throw new HttpError(400, 'bad_voice_id');
     // Retrying the same utterance (same id) must not transcribe or record it twice.
     const existing = idParam ? voiceInbox.get(idParam) : null;
-    if (existing) return sendJson(req, res, 200, { ok: true, duplicate: true, saved: true, ...existing });
+    if (existing) return sendJson(req, res, 200, { ok: true, duplicate: true, saved: true, noSpeech: false, reliable: !existing.uncertain, ...existing });
     const ext = VOICE_AUDIO_EXT.get(type);
     if (!ext) throw new HttpError(415, 'unsupported_audio_type');
     const save = url.searchParams.get('save') !== '0';
@@ -314,13 +314,20 @@ export async function createDesk({
     finally { try { fs.unlinkSync(tmp); } catch { /* moved or already gone */ } }
     const text = result.text || '';
     if (!text) return sendJson(req, res, 200, { ok: true, id: null, text: '', noSpeech: true, saved: false });
-    if (!keep) return sendJson(req, res, 200, { ok: true, id: null, text, noSpeech: false, saved: false });
+    // Older test doubles omit the verdict; only an explicit unreliable result changes behaviour.
+    const reliable = result.reliable !== false;
+    const reason = reliable ? null : (['uncertain', 'repeat', 'filler'].includes(result.reason) ? result.reason : 'uncertain');
+    const confidence = typeof result.confidence === 'number' && Number.isFinite(result.confidence) ? Math.round(Math.min(1, Math.max(0, result.confidence)) * 1000) / 1000 : null;
+    const timing = result.timing && typeof result.timing === 'object' ? result.timing : null;
+    if (!keep && reliable) return sendJson(req, res, 200, { ok: true, id: null, text, noSpeech: false, saved: false, reliable: true, confidence, timing });
+    // Dictation normally leaves no trace. A guess must not be typed into the composer, so keep both the
+    // recording and the guess for review even when the caller asked for a temporary transcript.
     const id = idParam || `v_${crypto.randomBytes(8).toString('hex')}`;
     let audio;
     try { audio = voiceInbox.saveAudio(id, ext, buf); } catch { throw new HttpError(500, 'voice_store_failed'); }
-    const added = voiceInbox.add({ id, text, speaker: 'you', source: callId ? 'call' : 'note', callId, session, audio, durationMs });
+    const added = voiceInbox.add({ id, text, speaker: 'you', source: callId ? 'call' : 'note', callId, session, audio, durationMs, uncertain: !reliable, uncertainReason: reason, confidence });
     if (added.error) throw new HttpError(500, 'voice_store_failed');
-    return sendJson(req, res, 200, { ok: true, saved: true, noSpeech: false, duplicate: !!added.duplicate, ...added.entry });
+    return sendJson(req, res, 200, { ok: true, saved: true, noSpeech: false, duplicate: !!added.duplicate, reliable, reason, confidence, timing, ...added.entry });
   };
 
   const handleVoiceSpeak = async (req, res) => {

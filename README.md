@@ -203,7 +203,10 @@ opens the inbox and shows how many thoughts you have saved.
 - **Dictation.** Tap the microphone, speak, tap again. The sentence is
   transcribed locally and inserted at the cursor in the composer, where you
   can correct it and send it like typed text. Nothing is sent until you press
-  send, and a dictation is not added to the inbox.
+  send, and a normal dictation is not added to the inbox. **When recognition is
+  doubtful, the guess is not inserted into the composer:** the guess and its
+  original recording are kept as **识别存疑 · 待核对** (doubtful, awaiting
+  review) in the idea inbox for you to replay and correct.
 - **Hands-free call.** Tap the telephone button next to a writable Claude Code
   session. The call listens until you stop talking, sends the sentence to that
   session, and reads Claude's new reply aloud. While it speaks you can
@@ -218,7 +221,11 @@ opens the inbox and shows how many thoughts you have saved.
   whether or not Claude is busy or the transcription has a typo. Open **想法**
   to replay the recording, edit the text, add a typed note, delete an entry,
   filter to your own words or send a saved idea into the selected session
-  later. The current list can be exported as Markdown.
+  later. The current list can be exported as Markdown. A doubtful guess is
+  kept here too, but **a call does not forward it to Claude or treat it as your
+  spoken choice**; it asks you to say the sentence again. To confirm a draft,
+  choose edit, replay it, correct the wording and save; that explicit save
+  lifts the review hold on sending it from the inbox.
 
 The phone screens below come from a demo instance with made-up data; the
 microphone was fed synthesized speech, so the words in the screenshots are
@@ -250,9 +257,20 @@ curl -L -o ~/Library/Caches/claude-desk/models/ggml-large-v3-turbo-q5_0.bin \
 ```
 
 - **Speech to text:** `whisper-cli` from whisper.cpp plus a ggml model. The
-  first choice is `ggml-large-v3-turbo-q5_0.bin` (about 570 MB); any `.bin`
-  model in the search folders is accepted. `ffmpeg` converts the browser's
-  audio to 16 kHz mono WAV.
+  first choice is `ggml-large-v3-turbo-q5_0.bin` (about 570 MB; the model is
+  not bundled or downloaded by this repository); any `.bin` model in the
+  search folders is accepted. Installing the tools above and placing the
+  model is enough for the command-line fallback. `ffmpeg` prepares audio that
+  is not already 16 kHz mono PCM.
+- **Resident recognition (less waiting between sentences):** when
+  `whisper-server` sits beside `whisper-cli` (Homebrew's whisper.cpp normally
+  installs both), Claude Desk keeps one copy of the model in memory behind a
+  loopback-only port. Every following sentence reuses that process instead
+  of loading the model again. This costs extra memory while the server runs
+  (several hundred MB in testing here; it varies by machine and model). If
+  the binary is missing or cannot start, transcription falls back to
+  `whisper-cli`. Use `warmServer: false` or `serverBin` to configure it, or
+  `CD_VOICE_WARM=0` to turn it off.
 - **Text to speech:** macOS `say`. The default voice is `Tingting` (Mandarin);
   synthesized replies are cached as WAV files. Only the opening of a long
   reply is read out, with a spoken note that you should read the rest on
@@ -289,14 +307,18 @@ variables:
 | `maxSpeakChars` | 600 | spoken characters before the "read on screen" note |
 | `language` | `zh` | whisper language code |
 | `threads` | 4 | whisper.cpp threads |
+| `warmServer` | `true` | keep `whisper-server` resident when it is found beside the CLI; `false` starts `whisper-cli` for each sentence |
+| `serverBin` / `serverPort` | auto / `0` | resident recogniser executable (must be trusted); port `0` picks a free loopback port per start |
+| `warmTimeoutMs` | 30000 | how long first warm-up may take; timeout or early exit falls back to the CLI |
 | `ttsVoice` / `ttsRate` | `Tingting` / 200 | any voice shown by `say -v '?'` |
 | `enabled` | `true` | `false` turns the voice routes off |
 
-Environment overrides: `CD_VOICE_DISABLED=1`, `CD_WHISPER_BIN`,
-`CD_FFMPEG_BIN`, `CD_VOICE_MODEL` (file), `CD_VOICE_MODEL_DIR` (folder),
-`CD_VOICE_TTS`, `CD_SAY_BIN`, `CD_VOICE_DIR` (where recordings live; default
-`data/voice`). All keys in `config/voice.json` are optional; this example
-spells out the defaults:
+Environment overrides: `CD_VOICE_DISABLED=1`, `CD_VOICE_WARM=0` (disable the
+resident recogniser), `CD_WHISPER_BIN`, `CD_FFMPEG_BIN`, `CD_VOICE_MODEL`
+(file), `CD_VOICE_MODEL_DIR` (folder), `CD_VOICE_TTS`, `CD_SAY_BIN`,
+`CD_VOICE_DIR` (where recordings live; default `data/voice`). All keys in
+`config/voice.json` are optional; the most useful ones are shown here, the
+rest use their defaults:
 
 ```json
 {
@@ -305,7 +327,9 @@ spells out the defaults:
   "maxSpeakChars": 600,
   "language": "zh",
   "maxAudioSeconds": 15,
-  "maxAudioBytes": 393216
+  "maxAudioBytes": 393216,
+  "warmServer": true,
+  "warmTimeoutMs": 30000
 }
 ```
 
@@ -317,13 +341,26 @@ file. They are listed in the Data and privacy section below.
 **One honest limitation.** A recording captured in the browser is uploaded to
 the local server for transcription. Over the Worker relay those bytes travel
 through Cloudflare like every other request; they are not sent anywhere else,
-and the engine never uploads anything by itself. If that matters for what you
-are about to say, use the local address on the Mac.
+and the engine never uploads anything by itself (resident recognition talks
+only to a loopback port on the Mac). If that matters for what you are about
+to say, use the local address on the Mac.
+
+**On accuracy.** The resident engine scores transcription tokens and uses
+weak scores, repeated loops and common boilerplate phrases to withhold
+obviously doubtful results. The command-line fallback has no probability
+scores and gets only the repetition checks. This is a conservative guard,
+not an accuracy guarantee: a fluent but misheard sentence may still be sent,
+and a real hesitation or accent may be asked to repeat. Follow the prompt or
+replay the original in the inbox when a result is doubtful. Real accuracy
+depends on the microphone, the room and the chosen model.
 
 Calls only start when the selected session is writable and idle, and when both
 engines report ready. A recording that fails to upload is kept for a retry of
-that one sentence, using the same id so it is never recorded twice. If a
-transcribed sentence cannot be delivered, it is already in the inbox and can be
+that one sentence, using the same id so it is never recorded twice. **When a
+transcription is doubtful the call holds that sentence instead of sending it,
+plays a short local retry hint and keeps listening; the guess and its
+recording wait in the inbox for review.** If a transcribed sentence cannot be
+delivered, it is already in the inbox and can be
 retried from the call screen; each sentence becomes one normal message, not a
 live audio stream, so a long remark should be split into natural sentences.
 Claude's replies stay in the conversation's transcript as usual; the inbox is

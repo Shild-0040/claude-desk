@@ -2394,7 +2394,7 @@
   const voice = {
     status: null, statusSeq: 0, statusPromise: null, statusError: null,
     capture: null,
-    dict: { active: false, starting: false, key: null, vad: null, cap: null, pending: 0, startToken: 0, chain: Promise.resolve(), hideTimer: null },
+    dict: { active: false, starting: false, key: null, vad: null, cap: null, pending: 0, startToken: 0, chain: Promise.resolve(), hideTimer: null, withheld: 0, added: 0 },
     call: null,
     audio: null, audioUrl: null, primeUrl: null,
     counts: { total: 0, you: 0, claude: 0, note: 0, mine: 0 },
@@ -2674,6 +2674,14 @@
     syncDockHeight();
   }
 
+  // A doubtful sentence is never counted as dictated text; say so again when the session settles,
+  // even if a later, clearer sentence succeeded in the same session.
+  function dictationSummary(d) {
+    const kept = d.withheld ? `识别存疑的 ${d.withheld} 句没有填入输入框，原录音和猜测已存入想法收件箱供核对` : '';
+    if (!kept) return d.added ? '听写已结束，文字已填入输入框' : '听写已结束，没有识别到新的文字';
+    return d.added ? `听写已结束：${kept}；其余文字已填入输入框。` : `听写已结束：${kept}。`;
+  }
+
   async function startDictation() {
     const d = voice.dict;
     if (d.active || d.starting) return;
@@ -2681,6 +2689,7 @@
     if (!canWrite(state.conv) || el.composerDock.hidden) { toast('先在左侧打开一个可以发送指令的会话，再用语音输入', false); return; }
     if (state.prompt && state.prompt.kind === 'ask') { toast('请先回答上面的选择题，再用语音输入', false); return; }
     clearTimeout(d.hideTimer); d.hideTimer = null;
+    d.withheld = 0; d.added = 0;
     const status = await loadVoiceStatus();
     if (!status || !status.stt || !status.stt.available) { toast('语音输入现在用不了：' + voiceUnavailableText(status, 'stt'), false); return; }
     if (d.active || d.starting) return;
@@ -2695,7 +2704,7 @@
     }
     if (d.startToken !== token || state.selectedKey !== key) { closeVoiceCapture(cap); d.starting = false; syncVoiceButtons(); setDictationStatus(''); return; }
     d.starting = false; d.active = true; d.key = key; d.cap = cap;
-    d.vad = VC.createVad({ endSilenceMs: 950, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
+    d.vad = VC.createVad({ endSilenceMs: 800, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
     voice.capture = cap;
     cap.onNoAudio = () => {
       if (!d.active || d.cap !== cap) return;
@@ -2723,8 +2732,8 @@
     syncVoiceButtons(); syncDockHeight();
     if (d.pending > 0) setDictationStatus('正在把最后的话转成文字…', 'working');
     else if (!silent) {
-      setDictationStatus('听写已结束', 'ok');
-      d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 1800);
+      setDictationStatus(dictationSummary(d), d.withheld ? 'warn' : 'ok');
+      d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, d.withheld ? 5200 : 1800);
     } else setDictationStatus('');
   }
 
@@ -2757,17 +2766,31 @@
         else { toast('听写没有完成：' + msg, false); if (d.pending === 0) setDictationStatus(''); }
         return;
       }
+      if (outcome && (outcome.reliable === false || outcome.uncertain === true)) {
+        // A doubtful transcript is not the owner's words yet: keep the recording and flag the guess, but leave the composer untouched.
+        if (outcome.saved && outcome.id) { bumpVoiceCounts('you', 1); scheduleVoiceCountsRefresh(); }
+        const kept = !!(outcome.saved && outcome.id);
+        if (kept) d.withheld++;
+        const msg = kept ? '识别把握不大，这句没有填入输入框；原录音和猜测已存入想法收件箱，可以重听核对。' : '识别把握不大，这句没有填入输入框，可以再说一遍。';
+        if (d.active) setDictationStatus(msg + (kept ? '' : ' 请再说一遍'), 'warn');
+        else if (d.pending === 0) {
+          setDictationStatus(kept ? dictationSummary(d) : '听写已结束：有一句识别把握不大，没有存入收件箱，也没有填入输入框。', 'warn');
+          d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 5200);
+        }
+        return;
+      }
       const text = outcome && typeof outcome.text === 'string' ? outcome.text.trim() : '';
       if (!text) {
         if (d.active) setDictationStatus('没听清，请再说一次', 'warn');
-        else if (d.pending === 0) { setDictationStatus('听写已结束，没有识别到新的文字', 'ok'); d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 1800); }
+        else if (d.pending === 0) { setDictationStatus(dictationSummary(d), d.withheld ? 'warn' : 'ok'); d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, d.withheld ? 5200 : 1800); }
         return;
       }
       appendDictationText(key, text);
-      if (d.active) setDictationStatus(d.pending > 0 ? '正在转写下一句…' : '已转成文字，继续说或点麦克风结束', 'ok');
+      d.added++;
+      if (d.active) setDictationStatus(d.pending > 0 ? '正在转写下一句…' : (d.withheld ? `已转成文字；有 ${d.withheld} 句识别存疑已存入收件箱。继续说，或点麦克风结束` : '已转成文字，继续说或点麦克风结束'), d.withheld ? 'warn' : 'ok');
       else if (d.pending === 0) {
-        setDictationStatus('听写已结束，文字已填入输入框', 'ok');
-        d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 2200);
+        setDictationStatus(dictationSummary(d), d.withheld ? 'warn' : 'ok');
+        d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, d.withheld ? 5200 : 2200);
       }
     };
     d.chain = d.chain.then(run, run).catch(() => {});
@@ -2832,7 +2855,7 @@
   }
 
   function voiceCallVad() {
-    return VC.createVad({ endSilenceMs: 900, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
+    return VC.createVad({ endSilenceMs: 800, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
   }
 
   function primeVoiceAudio() {
@@ -2980,6 +3003,16 @@
     if (data.saved && data.id) { bumpVoiceCounts(data.speaker || 'you', 1); scheduleVoiceCountsRefresh(); }
     const text = typeof data.text === 'string' ? data.text.trim() : '';
     if (!text || data.noSpeech) { addVoiceCallTurn(c, 'note', '没有听清，请再说一次。'); startVoiceListening(c); return; }
+    if (data.reliable === false || data.uncertain === true) {
+      // Never hand a guess to Claude, and never treat it as a spoken answer. The guess and its audio stay for review.
+      const kept = !!(data.saved && data.id);
+      addVoiceCallTurn(c, 'note', kept
+        ? '识别把握不大，刚才的猜测没有发给 Claude。原录音和猜测已保存在想法收件箱，请重听核对；也可以再说一遍。'
+        : '识别把握不大，刚才的猜测没有发给 Claude，请再说一遍。');
+      c.speakJob = { text: kept ? '刚才没听清，我先保留了录音，没有发给 Claude。请再说一遍。' : '刚才没听清，没有发给 Claude。请再说一遍。', caption: '', save: false, addCaption: false, kind: 'retry' };
+      speakCallText(c, c.speakJob).catch(() => {});
+      return;
+    }
     addVoiceCallTurn(c, 'you', text, { entryId: data.id || null });
     if (c.mode === 'answer' && c.awaitingAnswer) { handleSpokenAnswer(c, text); return; }
     sendCallTranscript(c, text).catch(() => {});
@@ -3458,6 +3491,7 @@
       case 'waiting': return { status: '等 Claude 回复…', detail: `已发给「${title}」。它回答时我会读给你听，回复也会留在文字稿里。` };
       case 'speaking':
         if (c.spokenTruncated) return { status: '正在读回复…', detail: `回复较长，只朗读了前 ${c.spokenChars || ''} 字${c.spokenOriginal ? `（全文约 ${c.spokenOriginal} 字）` : ''}，完整内容在文字稿和收件箱里。` };
+        if (c.speakJob && c.speakJob.kind === 'retry') return { status: '请听一句提示…', detail: '刚才那句识别把握不大，没有发给 Claude。原录音和猜测已保存在想法收件箱供核对；听完请再说一遍。' };
         if (c.speakJob && c.speakJob.kind === 'hint') return { status: '请再听我说一句…', detail: '没听清你的选择，我在给你一点提示。' };
         if (c.mode === 'answer') return { status: 'Claude 在等你的选择…', detail: '正在朗读问题和选项 · 听完直接说出你的选择。' };
         return { status: 'Claude 正在回答…', detail: '正在朗读回复 · 点「打断朗读」可以随时插话。' };
@@ -3576,6 +3610,7 @@
     const whoCls = e.speaker === 'claude' ? 'claude' : e.speaker === 'note' ? 'note' : 'you';
     const who = whoCls === 'claude' ? 'Claude' : whoCls === 'note' ? '备注' : '我';
     const editing = ib.editId === e.id;
+    const uncertain = e.uncertain === true;
     const deleting = ib.deleteId === e.id;
     const sending = ib.sendId === e.id;
     const target = inboxSendTarget();
@@ -3584,7 +3619,7 @@
     const dur = formatVoiceDuration(e.durationMs);
     const head = `<div class="inbox-item-head"><span class="inbox-who ${whoCls}">${esc(who)}</span><span class="inbox-src">${esc(inboxSourceLabel(e))}</span>${sessionTitle ? `<span class="inbox-session" title="来自会话：${esc(sessionTitle)}">${esc(sessionTitle)}</span>` : ''}${ib.sentId === e.id ? '<span class="inbox-sent">已发出</span>' : ''}<time class="inbox-time" datetime="${esc(new Date(Number(e.at) || Date.now()).toISOString())}">${esc(inboxTimeLabel(e.at))}</time></div>`;
     if (editing) {
-      return `<article class="inbox-item is-editing ${whoCls === 'claude' ? 'is-claude' : ''}" data-entry-id="${esc(e.id)}">${head}<textarea class="inbox-edit" rows="4" maxlength="20000" aria-label="修改这条想法的文字"${ib.editBusy ? ' disabled' : ''}>${esc(ib.editText == null ? e.text : ib.editText)}</textarea><div class="inbox-actions"><button type="button" class="inbox-act primary" data-inbox-action="save-edit"${ib.editBusy ? ' disabled' : ''}>${ib.editBusy ? '正在保存…' : '保存修改'}</button><button type="button" class="inbox-act" data-inbox-action="cancel-edit"${ib.editBusy ? ' disabled' : ''}>取消</button></div></article>`;
+      return `<article class="inbox-item is-editing ${whoCls === 'claude' ? 'is-claude' : ''}" data-entry-id="${esc(e.id)}">${head}<textarea class="inbox-edit" rows="4" maxlength="20000" aria-label="修改这条想法的文字"${ib.editBusy ? ' disabled' : ''}>${esc(ib.editText == null ? e.text : ib.editText)}</textarea><div class="inbox-actions"><button type="button" class="inbox-act primary" data-inbox-action="save-edit"${ib.editBusy ? ' disabled' : ''}>${ib.editBusy ? '正在保存…' : uncertain ? '保存并确认' : '保存修改'}</button><button type="button" class="inbox-act" data-inbox-action="cancel-edit"${ib.editBusy ? ' disabled' : ''}>取消</button></div></article>`;
     }
     let audio = '';
     if (audioSrc) {
@@ -3598,11 +3633,13 @@
     else if (!target.ok) { sendLabel = '先打开一个会话'; sendDisabled = true; }
     else if (Array.from(String(e.text || '')).length > ((target.conv.write && target.conv.write.maxChars) || 32000)) { sendLabel = '太长发不了'; sendTitle = '这条想法超过了当前会话单次发送的字数上限'; sendDisabled = true; }
     if (ib.editBusy || ib.deleteBusy) sendDisabled = true;
+    if (uncertain) { sendLabel = '先核对再发送'; sendTitle = '这是机器猜测，没有自动发出。请重听录音，点「编辑文字」核对并保存后再发'; sendDisabled = true; }
     const sendBtn = mine ? `<button type="button" class="inbox-act send" data-inbox-action="send" data-id="${esc(e.id)}" title="${esc(sendTitle)}"${sendDisabled || sending ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.2 10.8 12 5l5.8 5.8"/></svg>${esc(sendLabel)}</button>` : '';
     const actions = `<div class="inbox-actions">${sendBtn}<button type="button" class="inbox-act${mine ? '' : ' push'}" data-inbox-action="edit" data-id="${esc(e.id)}"${ib.deleteBusy ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.8 5.2 4 4M4.5 19.5l1-4.6L16.2 4.2a1.6 1.6 0 0 1 2.3 0l1.3 1.3a1.6 1.6 0 0 1 0 2.3L9.1 18.5l-4.6 1Z"/></svg>编辑文字</button><button type="button" class="inbox-act danger" data-inbox-action="delete-ask" data-id="${esc(e.id)}"${ib.deleteBusy ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.2h15M9.5 7.2V4.8h5v2.4M6.8 7.2l.9 12.1h8.6l.9-12.1M10.2 10.8v5M13.8 10.8v5"/></svg>删除</button></div>`;
     const confirm = deleting ? `<div class="inbox-confirm"><span>删除后，这条文字${audioSrc ? '和原始录音' : ''}都会从这台 Mac 上移除，不能恢复。</span><button type="button" class="inbox-act danger solid" data-inbox-action="delete-yes"${ib.deleteBusy ? ' disabled' : ''}>${ib.deleteBusy ? '正在删除…' : '确认删除'}</button><button type="button" class="inbox-act" data-inbox-action="delete-no"${ib.deleteBusy ? ' disabled' : ''}>保留</button></div>` : '';
-    const metaNotes = `${e.editedAt ? '<span class="inbox-edited">已编辑</span>' : ''}${e.truncated ? '<span class="inbox-edited">原文过长，已截断保存</span>' : ''}`;
-    return `<article class="inbox-item ${whoCls === 'claude' ? 'is-claude' : ''}${deleting ? ' is-confirming' : ''}" data-entry-id="${esc(e.id)}">${head}${metaNotes ? `<div class="inbox-flags">${metaNotes}</div>` : ''}<p class="inbox-text" dir="auto">${esc(e.text)}</p>${audio}${actions}${confirm}</article>`;
+    const metaNotes = `${uncertain ? '<span class="inbox-uncertain">识别存疑 · 待核对</span>' : ''}${e.editedAt ? '<span class="inbox-edited">已编辑</span>' : ''}${e.truncated ? '<span class="inbox-edited">原文过长，已截断保存</span>' : ''}`;
+    const guessNote = uncertain ? '<p class="inbox-uncertain-note">下面是机器的猜测，把握不大，<strong>没有自动发给 Claude</strong>。请先听原录音，再点「编辑文字」改成你真正说的话并保存；确认后这条提醒才会解除。</p>' : '';
+    return `<article class="inbox-item ${whoCls === 'claude' ? 'is-claude' : ''}${uncertain ? ' is-uncertain' : ''}${deleting ? ' is-confirming' : ''}" data-entry-id="${esc(e.id)}">${head}${metaNotes ? `<div class="inbox-flags">${metaNotes}</div>` : ''}${guessNote}<p class="inbox-text" dir="auto">${esc(e.text)}</p>${audio}${actions}${confirm}</article>`;
   }
 
   function renderVoiceInbox() {
@@ -3775,6 +3812,7 @@
     const ib = voice.inbox;
     if (!ib.editId || ib.editBusy) return;
     const id = ib.editId;
+    const wasUncertain = !!(ib.entries.find((x) => x.id === id) || {}).uncertain;
     const text = String(ib.editText == null ? '' : ib.editText).trim();
     if (!text) { setVoiceInboxStatus('想法不能改成空白；想移除请点「删除」。', 'warn', { sticky: true }); return; }
     ib.editBusy = true; renderVoiceInbox();
@@ -3792,7 +3830,7 @@
         ib.editId = null; ib.editText = null; ib.editBusy = false; ok = true;
       } else message = voiceErrorCopy((data && data.error) || ('http_' + res.status));
     } catch (_) { message = '网络中断了，修改还没有保存，文字还在编辑框里。'; }
-    if (ok) { setVoiceInboxStatus('修改已保存。', 'ok'); renderVoiceInbox(); }
+    if (ok) { setVoiceInboxStatus(wasUncertain ? '已保存并核对。这条想法现在可以作为你的话发给 Claude。' : '修改已保存。', 'ok'); renderVoiceInbox(); }
     else {
       ib.editBusy = false;
       setVoiceInboxStatus('没有保存：' + message, 'error', { sticky: true });
@@ -3843,6 +3881,7 @@
     if (ib.sendId || ib.editBusy || ib.deleteBusy) return;
     const e = ib.entries.find((x) => x.id === id);
     if (!e || e.speaker === 'claude') return;
+    if (e.uncertain === true) { setVoiceInboxStatus('这条还没有核对过，是机器猜测。请先重听原录音，点「编辑文字」核对并保存后再发送。', 'warn', { sticky: true }); return; }
     if (voice.call) { setVoiceInboxStatus('正在通话中，先挂断再从收件箱发送。', 'warn'); return; }
     const target = inboxSendTarget();
     if (!target.ok) { setVoiceInboxStatus('先在左侧打开一个可以发送指令的会话，再把这条想法发给 Claude。', 'warn'); return; }
@@ -3897,6 +3936,7 @@
       lines.push(`## ${formatAbsolute(e.at)} · ${who}${src && e.speaker !== 'claude' ? ' · ' + src : ''}`, '');
       if (e.session && (e.session.title || e.session.key)) lines.push(`- 会话：${e.session.title || e.session.key}`);
       if (e.audio) lines.push(`- 原始录音：有${formatVoiceDuration(e.durationMs) ? `（${formatVoiceDuration(e.durationMs)}）` : ''}`);
+      if (e.uncertain === true) lines.push('- 状态：识别存疑，以下是未经核对的机器猜测，没有自动发给 Claude');
       if (e.editedAt) lines.push('- 标注：后来编辑过');
       lines.push('', String(e.text || ''), '', '---', '');
     }

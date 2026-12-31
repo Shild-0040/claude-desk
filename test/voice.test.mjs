@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { VoiceInbox, VOICE_ID_RE, newVoiceId } from '../src/voice-inbox.mjs';
-import { VoiceService, VoiceError, normalizeTranscript, speakableText, resolveVoiceConfig, voiceModelDirs } from '../src/voice.mjs';
+import { VoiceService, VoiceError, normalizeTranscript, speakableText, resolveVoiceConfig, voiceModelDirs, assessTranscript } from '../src/voice.mjs';
 import { createDesk } from '../src/server.mjs';
 import { hashPasscode } from '../src/auth.mjs';
 
@@ -146,6 +146,65 @@ test('idea inbox edits and deletes are persisted, validated, and deleting an ent
   assert.equal(finalReload.get(newVoiceId()), null);
 });
 
+test('idea inbox keeps a doubtful transcript as a flagged guess with its recording, and a saved edit clears the flag durably', (t) => {
+  const dir = tmp(t);
+  const inbox = new VoiceInbox({ dir });
+  const id = 'v_cccccccccccccccc';
+  const audio = inbox.saveAudio(id, '.wav', wavFixture());
+  const added = inbox.add({ id, text: '幻的鱼、幻的鱼、幻的鱼。', speaker: 'you', source: 'call', audio, uncertain: true, uncertainReason: 'repeat', confidence: 0.6224 });
+  assert.equal(added.duplicate, false);
+  assert.equal(added.entry.uncertain, true); assert.equal(added.entry.uncertainReason, 'repeat'); assert.equal(added.entry.confidence, 0.622); assert.equal(added.entry.audio, audio);
+  // Reason and confidence are constrained before they reach the append-only journal.
+  const odd = inbox.add({ text: '一个猜测', uncertain: true, uncertainReason: 'made-up', confidence: 9 });
+  assert.equal(odd.entry.uncertainReason, 'uncertain'); assert.equal(odd.entry.confidence, 1);
+  const normal = inbox.add({ text: '一句确认过的话', uncertain: false, uncertainReason: 'repeat', confidence: 0.2 });
+  assert.equal('uncertain' in normal.entry, false); assert.equal('confidence' in normal.entry, false);
+  const reopened = new VoiceInbox({ dir });
+  assert.equal(reopened.get(id).uncertain, true); assert.equal(reopened.get(id).confidence, 0.622);
+  // Saving the owner's corrected wording (even unchanged wording) is an explicit review.
+  const reviewed = reopened.edit(id, '幻的鱼、幻的鱼、幻的鱼。');
+  assert.equal(reviewed.entry.text, '幻的鱼、幻的鱼、幻的鱼。'); assert.equal(reviewed.entry.uncertain, undefined); assert.equal(reviewed.entry.uncertainReason, undefined); assert.equal(reviewed.entry.confidence, undefined);
+  assert.equal(fs.existsSync(path.join(inbox.audioDir, audio)), true, 'review keeps the original recording');
+  const again = new VoiceInbox({ dir });
+  assert.equal(again.get(id).uncertain, undefined); assert.equal(again.get(id).confidence, undefined); assert.ok(again.get(id).editedAt > 0);
+  assert.equal(again.get(odd.entry.id).uncertain, true, 'other drafts are unaffected');
+});
+
+test('assessTranscript sends clear speech on, but keeps weak scores in the draft for review', () => {
+  const scored = (raw, probs, avgLogprob = -0.1) => assessTranscript(raw, {
+    words: probs.map((probability, i) => ({ word: '词' + i, probability })), segments: [{ avg_logprob: avgLogprob, no_speech_prob: 0.02 }],
+  });
+  const clear = scored('今天下午我们讨论语音延迟。', [0.98, 0.96, 0.95, 0.97, 0.98, 0.99, 0.94, 0.96]);
+  assert.equal(clear.text, '今天下午我们讨论语音延迟。'); assert.equal(clear.reliable, true); assert.equal(clear.reason, null); assert.equal(clear.scored, true);
+  assert.ok(Math.abs(clear.meanWordProb - 0.96625) < 1e-9); assert.equal(clear.words, 8); assert.equal(clear.minWordProb, 0.94); assert.equal(clear.avgLogprob, -0.1);
+  // Weak word scores alone are enough to withhold it, even without repetition.
+  const guess = scored('嗯那个东西', [0.55, 0.62, 0.7, 0.62], -0.41);
+  assert.equal(guess.reliable, false); assert.equal(guess.reason, 'uncertain'); assert.equal(guess.scored, true); assert.ok(Math.abs(guess.meanWordProb - 0.6225) < 1e-9);
+  // Whisper's segment score can disagree with the token scores; either low signal withholds the guess.
+  assert.equal(scored('可能的词语', [0.91, 0.93, 0.9, 0.92, 0.96], -1.2).reason, 'uncertain');
+  assert.equal(scored('可能的词语', [0.98, 0.96, 0.97, 0.99, 0.95], -0.01).reliable, true);
+  // Missing scores (the CLI fallback) still works, but is explicitly unscored.
+  const plain = assessTranscript('  今天的想法，先记下来。\n', {});
+  assert.equal(plain.text, '今天的想法，先记下来。'); assert.equal(plain.reliable, true); assert.equal(plain.scored, false); assert.equal(plain.words, 0);
+  assert.equal(assessTranscript('，。', {}).reason, 'empty'); assert.equal(assessTranscript('', {}).confidence, null);
+});
+
+test('assessTranscript flags phantom boilerplate and repeated loops without needing confidence scores', () => {
+  const high = (raw) => assessTranscript(raw, { words: [{ word: '词', probability: 0.99 }], segments: [{ avg_logprob: -0.01 }] });
+  const loop = high('幻的鱼、幻的鱼、幻的鱼、幻的鱼。');
+  assert.equal(loop.reliable, false); assert.equal(loop.reason, 'repeat'); assert.equal(loop.text, '幻的鱼、幻的鱼、幻的鱼、幻的鱼。');
+  assert.equal(high('的鱼'.repeat(6)).reason, 'repeat');
+  assert.equal(assessTranscript('幻的鱼、幻的鱼、幻的鱼、幻的鱼。', {}).reason, 'repeat', 'plain CLI output gets the same repetition screen');
+  assert.equal(high('请不吝点赞 订阅 转发 打赏支持明镜与点点栏目').reason, 'filler');
+  assert.equal(assessTranscript('谢谢观看！', {}).reason, 'filler');
+  // Ordinary prose, including a repeated idea word, is not mistaken for a decoding loop.
+  for (const s of ['嗯，其实我想先做核心体验，再把界面做得更漂亮。', '今天先记下这一点，明天再补充另一点。', '这个方案我觉得不错，就用它。', 'Hello, this is a normal English sentence.']) {
+    assert.equal(high(s).reliable, true, s);
+  }
+  // The raw text stays available as a clearly flagged draft; the assessment never silently rewrites it.
+  const mixed = high('第一点要快，第二点要准，第三点要好用。'); assert.equal(mixed.reliable, true); assert.equal(mixed.text, '第一点要快，第二点要准，第三点要好用。');
+});
+
 // ───────────────────────────── service ─────────────────────────────
 
 function fakeBin(dir, name, body) {
@@ -179,6 +238,112 @@ test('VoiceService reports availability honestly and transcribes a WAV through w
   const svc2 = new VoiceService({ inbox, config: { whisperBin: bad, modelPath: model, sayBin: '/nonexistent/say', ffmpegBin: '/nonexistent/ffmpeg' } });
   t.after(() => svc2.close());
   await assert.rejects(() => svc2.transcribeFile(wav, { ext: '.wav' }), (e) => e instanceof VoiceError && e.code === 'transcribe_failed' && e.status === 502);
+});
+
+function fakeWarmServer(dir, name, reply) {
+  const log = path.join(dir, name + '.log');
+  const js = path.join(dir, name + '.mjs');
+  fs.writeFileSync(js, [
+    "import http from 'node:http'; import fs from 'node:fs';",
+    'const args = process.argv.slice(2); const get = (k) => args[args.indexOf(k) + 1];',
+    'const port = Number(get("--port"));',
+    `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ event: "start", args }) + "\\n");`,
+    `const reply = ${JSON.stringify(reply)};`,
+    "const server = http.createServer((req, res) => {",
+    "  if (req.url === '/health') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{\"status\":\"ok\"}'); return; }",
+    "  if (req.method === 'POST' && req.url === '/inference') { const body = []; req.on('data', (d) => body.push(d)); req.on('end', () => {",
+    `    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ event: "infer", raw: Buffer.concat(body).toString("utf8") }) + "\\n");`,
+    "    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(reply));",
+    '  }); return; }',
+    "  res.writeHead(404); res.end();",
+    '});',
+    "server.listen(port, '127.0.0.1', () => process.stderr.write('whisper server is listening on 127.0.0.1:' + port + '\\n'));",
+    "process.on('SIGTERM', () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 100); });",
+  ].join('\n'));
+  const sh = path.join(dir, name);
+  fs.writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
+  return { bin: sh, log };
+}
+
+const waitUntil = async (fn, ms = 5000) => { const until = Date.now() + ms; while (Date.now() < until) { if (fn()) return true; await new Promise((r) => setTimeout(r, 20)); } return !!fn(); };
+
+test('VoiceService keeps whisper-server warm on loopback, reads scored transcripts from memory, and actually reuses the process', async (t) => {
+  const dir = tmp(t);
+  const model = path.join(dir, 'ggml-fake.bin'); fs.writeFileSync(model, 'model');
+  const cliLog = path.join(dir, 'cli.log');
+  const cli = fakeBin(dir, 'fake-whisper', `echo "$@" >> '${cliLog}'\nprintf '不应走到命令行\\n'`);
+  const words = ['今天', '的', '想法', '，', '先', '记', '下来', '。'].map((word, i) => ({ word, probability: [0.98, 0.97, 0.96, 0.01, 0.99, 0.95, 0.98, 0.01][i] }));
+  const reply = { text: '今天的想法，先记下来。', segments: [{ avg_logprob: -0.08, no_speech_prob: 0.02, words }] };
+  const server = fakeWarmServer(dir, 'fake-whisper-server', reply);
+  const logs = [];
+  const inbox = new VoiceInbox({ dir: path.join(dir, 'inbox') });
+  const svc = new VoiceService({ inbox, logger: (m) => logs.push(m), config: { whisperBin: cli, serverBin: server.bin, modelPath: model, sayBin: '/nonexistent/say', ffmpegBin: '/nonexistent/ffmpeg', threads: 2, language: 'zh', prompt: '测试提示' } });
+  t.after(() => svc.close());
+  assert.equal(await waitUntil(() => svc.status().stt.warmState === 'ready'), true, 'boot starts the recogniser in the background');
+  assert.equal(svc.status().stt.warm, true); assert.equal(svc.status().stt.available, true);
+  assert.ok(logs.some((m) => /warm recogniser ready on loopback :\d+/.test(m)));
+  const wav = path.join(dir, 'in.wav'); fs.writeFileSync(wav, wavFixture());
+  const first = await svc.transcribeFile(wav, { ext: '.wav' });
+  assert.equal(first.text, '今天的想法，先记下来。'); assert.equal(first.reliable, true); assert.equal(first.reason, null);
+  assert.ok(Math.abs(first.confidence - ((0.98 + 0.97 + 0.96 + 0.99 + 0.95 + 0.98) / 6)) < 1e-9, 'punctuation probabilities are ignored'); assert.equal(first.timing.engine, 'whisper-server'); assert.equal(first.timing.converted, false); assert.ok(first.timing.decodeMs >= 0 && first.timing.totalMs >= first.timing.decodeMs);
+  const second = await svc.transcribeFile(wav, { ext: '.wav' });
+  assert.equal(second.text, first.text); assert.equal(second.reliable, true); assert.equal(fs.existsSync(cliLog), false, 'warm path must not launch the CLI');
+  const entries = fs.readFileSync(server.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const starts = entries.filter((e) => e.event === 'start'), calls = entries.filter((e) => e.event === 'infer');
+  assert.equal(starts.length, 1, 'one resident process serves both utterances'); assert.equal(calls.length, 2);
+  const args = starts[0].args;
+  assert.equal(args[args.indexOf('--host') + 1], '127.0.0.1'); assert.ok(Number(args[args.indexOf('--port') + 1]) > 0, 'uses an ephemeral loopback port by default');
+  assert.equal(args[args.indexOf('-m') + 1], model); assert.equal(args[args.indexOf('-t') + 1], '2'); assert.equal(args[args.indexOf('-l') + 1], 'zh'); assert.ok(args.includes('-nt') && args.includes('-sns'));
+  for (const c of calls) {
+    assert.ok(c.raw.includes('name="file"') && c.raw.includes('utterance.wav') && c.raw.includes('RIFF'), 'sends the WAV in memory'); assert.ok(c.raw.includes('name="response_format"') && c.raw.includes('verbose_json'));
+    assert.ok(c.raw.includes('name="temperature"') && c.raw.includes('0.0') && c.raw.includes('name="temperature_inc"') && c.raw.includes('name="prompt"'));
+  }
+  assert.deepEqual(fs.readdirSync(inbox.tmpDir), [], 'warm requests write no temporary audio');
+  svc.close();
+  assert.equal(svc.status().stt.warmState, 'fallback', 'closing stops the recogniser');
+});
+
+test('VoiceService flags a low-confidence warm transcript instead of calling it reliable', async (t) => {
+  const dir = tmp(t);
+  const model = path.join(dir, 'ggml-fake.bin'); fs.writeFileSync(model, 'model');
+  const cli = fakeBin(dir, 'fake-whisper', "printf '不应走到命令行\\n'");
+  const words = ['嗯', '那个', '东西', '。'].map((word, probability) => ({ word, probability }));
+  words[0].probability = 0.55; words[1].probability = 0.62; words[2].probability = 0.7; words[3].probability = 0.01;
+  const reply = { text: '嗯那个东西。', segments: [{ avg_logprob: -0.41, no_speech_prob: 0.18, words }] };
+  const server = fakeWarmServer(dir, 'fake-weak-server', reply);
+  const inbox = new VoiceInbox({ dir: path.join(dir, 'inbox') });
+  const svc = new VoiceService({ inbox, config: { whisperBin: cli, serverBin: server.bin, modelPath: model, sayBin: '/nonexistent/say', ffmpegBin: '/nonexistent/ffmpeg' } });
+  t.after(() => svc.close());
+  const wav = path.join(dir, 'in.wav'); fs.writeFileSync(wav, wavFixture());
+  const r = await svc.transcribeFile(wav, { ext: '.wav' });
+  assert.equal(r.text, '嗯那个东西。'); assert.equal(r.reliable, false); assert.equal(r.reason, 'uncertain'); assert.equal(r.timing.engine, 'whisper-server');
+  assert.ok(Math.abs(r.confidence - ((0.55 + 0.62 + 0.7) / 3)) < 1e-9, 'punctuation tokens are not counted as spoken words');
+});
+
+test('VoiceService falls back to whisper-cli when the resident engine cannot start, and can opt out of warming', async (t) => {
+  const dir = tmp(t);
+  const model = path.join(dir, 'ggml-fake.bin'); fs.writeFileSync(model, 'model');
+  const cliLog = path.join(dir, 'cli.log');
+  const cli = fakeBin(dir, 'fake-whisper', `echo "$@" >> '${cliLog}'\nprintf '这是备用识别,仍能记下想法.\\n'`);
+  const dead = fakeBin(dir, 'fake-broken-server', 'echo "boom" >&2; exit 1');
+  const inbox = new VoiceInbox({ dir: path.join(dir, 'inbox') });
+  const svc = new VoiceService({ inbox, config: { whisperBin: cli, serverBin: dead, modelPath: model, sayBin: '/nonexistent/say', ffmpegBin: '/nonexistent/ffmpeg', threads: 1 } });
+  t.after(() => svc.close());
+  const wav = path.join(dir, 'in.wav'); fs.writeFileSync(wav, wavFixture());
+  const r = await svc.transcribeFile(wav, { ext: '.wav' });
+  assert.equal(r.text, '这是备用识别，仍能记下想法。'); assert.equal(r.reliable, true); assert.equal(r.reason, null); assert.equal(r.confidence, null); assert.equal(r.timing.engine, 'whisper-cli');
+  assert.ok(fs.readFileSync(cliLog, 'utf8').includes(`-f ${wav}`), 'fallback runs the real CLI against the upload');
+  assert.ok(['fallback', 'starting'].includes(svc.status().stt.warmState));
+
+  const cliLog2 = path.join(dir, 'cli2.log');
+  const cli2 = fakeBin(dir, 'fake-whisper-2', `echo "$@" >> '${cliLog2}'\nprintf '手动关闭常驻.\\n'`);
+  const good = fakeWarmServer(dir, 'fake-unused-server', { text: '不应被调用', segments: [] });
+  const plain = new VoiceService({ inbox, config: { whisperBin: cli2, serverBin: good.bin, modelPath: model, warmServer: false, sayBin: '/nonexistent/say', ffmpegBin: '/nonexistent/ffmpeg' } });
+  t.after(() => plain.close());
+  assert.equal(plain.status().stt.warm, false); assert.equal(plain.status().stt.warmState, 'off');
+  const r2 = await plain.transcribeFile(wav, { ext: '.wav' });
+  assert.equal(r2.text, '手动关闭常驻。'); assert.equal(r2.timing.engine, 'whisper-cli'); assert.equal(fs.existsSync(good.log), false, 'opt-out never launches the resident server');
+  assert.ok(fs.existsSync(cliLog2));
 });
 
 test('VoiceService explains missing model or binaries instead of pretending voice is ready', async (t) => {
@@ -244,7 +409,7 @@ function fakeVoiceFor(dir, { maxAudioBytes = 256 } = {}) {
   const service = {
     inbox, config: { maxAudioBytes, maxAudioSeconds: 15, maxSpeakChars: 20 }, calls: { transcribe: 0, speak: 0 }, nextText: '帮我记一下：语音想法收件箱要能离线保存', failSpeak: false,
     status() { return { ok: true, enabled: true, stt: { available: true, engine: 'whisper.cpp', reason: null, model: 'fake.bin' }, tts: { available: true, engine: 'macos-say', reason: null, voice: 'Tingting' }, limits: { maxAudioSeconds: 15, maxSpeakChars: 20 }, inbox: { count: inbox.count }, ready: true }; },
-    async transcribeFile(file, { ext }) { service.calls.transcribe++; assert.ok(fs.existsSync(file), 'upload is on disk while transcribing'); return { text: service.nextText }; },
+    async transcribeFile(file, { ext }) { service.calls.transcribe++; assert.ok(fs.existsSync(file), 'upload is on disk while transcribing'); return { text: service.nextText, ...(service.nextResult || {}) }; },
     async speak(text, { voice = null, rate = null } = {}) {
       service.calls.speak++;
       if (service.failSpeak) throw new VoiceError(503, 'tts_unavailable');
@@ -371,6 +536,52 @@ test('voice replies: JSON + custom header only, returns speakable WAV bytes, and
   assert.equal(down.status, 503); assert.equal(down.data.error, 'tts_unavailable');
   voice.failSpeak = false;
   assert.equal((await api('/api/voice/speak', { method: 'POST', body: { text: '![only](x.png)' }, headers: jsonHeaders })).data.error, 'nothing_to_speak');
+});
+
+test('voice upload keeps a weak or repetitive transcript as a reviewable draft with its recording, even for dictation', async (t) => {
+  const { voice, api, jsonHeaders } = await bootVoiceDesk(t, { maxAudioBytes: 1024 });
+  const audio = wavFixture();
+  const upload = (query = '', body = audio) => api('/api/voice/transcribe' + query, { method: 'POST', body, headers: { 'Content-Type': 'audio/wav', 'X-Claude-Desk': 'voice' }, raw: true });
+  voice.nextText = '幻的鱼、幻的鱼、幻的鱼、幻的鱼。';
+  voice.nextResult = { reliable: false, reason: 'repeat', confidence: 0.6224, timing: { engine: 'whisper-server', decodeMs: 612, totalMs: 638, converted: false } };
+  const id = 'v_0123456789abcdea', q = `?id=${id}&call=c_0123456789&dur=12032&skey=${encodeURIComponent('mac:s1')}&stitle=${encodeURIComponent('想法')}`;
+  const weak = await upload(q);
+  assert.equal(weak.status, 200); assert.equal(weak.data.ok, true); assert.equal(weak.data.saved, true); assert.equal(weak.data.duplicate, false);
+  assert.equal(weak.data.reliable, false); assert.equal(weak.data.uncertain, true); assert.equal(weak.data.uncertainReason, 'repeat'); assert.equal(weak.data.confidence, 0.622); assert.equal(weak.data.reason, 'repeat');
+  assert.equal(weak.data.text, voice.nextText); assert.equal(weak.data.id, id); assert.equal(weak.data.audioUrl, `/api/voice/audio/${id}`);
+  assert.deepEqual(weak.data.timing, { engine: 'whisper-server', decodeMs: 612, totalMs: 638, converted: false });
+  const original = await api(`/api/voice/audio/${id}`); assert.equal(original.status, 200); assert.deepEqual(original.data, audio);
+  const saved = (await api('/api/voice/inbox')).data.entries; assert.equal(saved.length, 1); assert.equal(saved[0].uncertain, true); assert.equal(saved[0].confidence, 0.622);
+  // A retried upload with the same id stays a flagged draft and is not transcribed or stored twice.
+  const retry = await upload(q, Buffer.concat([audio, Buffer.from('retry')]));
+  assert.equal(retry.status, 200); assert.equal(retry.data.duplicate, true); assert.equal(retry.data.saved, true); assert.equal(retry.data.reliable, false); assert.equal(retry.data.uncertain, true);
+  assert.equal(voice.calls.transcribe, 1); assert.equal(voice.inbox.count, 1);
+
+  // Temporary dictation is normally discarded. An unreliable guess instead keeps both guess and audio for checking.
+  voice.nextText = '嗯那个东西';
+  voice.nextResult = { reliable: false, reason: 'uncertain', confidence: 0.62, timing: { engine: 'whisper-server', decodeMs: 604, totalMs: 607, converted: false } };
+  const dictId = 'v_1111111111111111';
+  const dict = await upload(`?save=0&id=${dictId}`);
+  assert.equal(dict.status, 200); assert.equal(dict.data.text, '嗯那个东西'); assert.equal(dict.data.saved, true); assert.equal(dict.data.id, dictId); assert.equal(dict.data.audioUrl, `/api/voice/audio/${dictId}`);
+  assert.equal(dict.data.reliable, false); assert.equal(dict.data.uncertain, true); assert.equal(dict.data.uncertainReason, 'uncertain'); assert.equal(dict.data.source, 'note'); assert.equal(dict.data.confidence, 0.62);
+  assert.equal(voice.inbox.count, 2); assert.equal(voice.calls.transcribe, 2);
+  const kept = await api(`/api/voice/audio/${dictId}`); assert.equal(kept.status, 200); assert.deepEqual(kept.data, audio);
+  assert.deepEqual(fs.readdirSync(path.join(voice.inbox.tmpDir)), [], 'no temporary files left behind');
+
+  // Unknown reasons fall back to uncertain and confidence is clamped; a confident temporary transcript still leaves no trace.
+  voice.nextText = '一个猜测'; voice.nextResult = { reliable: false, reason: '<script>', confidence: 7 };
+  const odd = await upload('?save=0&id=v_2222222222222222');
+  assert.equal(odd.data.uncertainReason, 'uncertain'); assert.equal(odd.data.reason, 'uncertain', 'an arbitrary reason is never echoed; it is normalised');
+  assert.equal(odd.data.confidence, 1); assert.equal(odd.data.uncertain, true); assert.equal(voice.inbox.count, 3);
+  voice.nextText = '一句听清了的话'; voice.nextResult = { reliable: true, reason: null, confidence: 0.98, timing: { engine: 'whisper-server', decodeMs: 511, totalMs: 515, converted: false } };
+  const clear = await upload('?save=0&id=v_3333333333333333');
+  assert.equal(clear.status, 200); assert.equal(clear.data.text, '一句听清了的话'); assert.equal(clear.data.saved, false); assert.equal(clear.data.id, null); assert.equal(clear.data.reliable, true); assert.equal(clear.data.timing.decodeMs, 511);
+  assert.equal(clear.data.uncertain, undefined); assert.equal(voice.inbox.count, 3); assert.equal((await api('/api/voice/audio/v_3333333333333333')).status, 404);
+  // Only the original guess is reviewed here; the API never marks anything reviewed on its own.
+  const beforeReview = voice.inbox.get(dictId); assert.equal(beforeReview.uncertain, true); assert.ok(beforeReview.confidence > 0);
+  const reviewed = await api('/api/voice/inbox/edit', { method: 'POST', body: { id: dictId, text: '唉，那个东西' }, headers: jsonHeaders });
+  assert.equal(reviewed.status, 200); assert.equal(reviewed.data.entry.text, '唉，那个东西'); assert.equal(reviewed.data.entry.uncertain, undefined); assert.equal(reviewed.data.entry.confidence, undefined);
+  const reopened = new VoiceInbox({ dir: voice.inbox.dir }); assert.equal(reopened.get(dictId).uncertain, undefined); assert.equal(reopened.get(id).uncertain, true);
 });
 
 test('idea inbox API: manual notes and Claude replies are saved, listed newest-first, editable, deletable and searchable by call', async (t) => {

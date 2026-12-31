@@ -80,7 +80,11 @@ export class VoiceInbox {
           if (!this.byId.has(e.id)) { this.entries.push(e); this.byId.set(e.id, e); }
         } else if (ev.op === 'edit' && VOICE_ID_RE.test(ev.id) && typeof ev.text === 'string') {
           const e = this.byId.get(ev.id);
-          if (e) { e.text = ev.text; e.editedAt = Number(ev.at) || this.now(); }
+          if (e) {
+            // A saved edit means the owner reviewed the text; it is no longer an unreviewed machine guess.
+            e.text = ev.text; e.editedAt = Number(ev.at) || this.now();
+            delete e.truncated; delete e.uncertain; delete e.uncertainReason; delete e.confidence;
+          }
         } else if (ev.op === 'delete' && VOICE_ID_RE.test(ev.id)) {
           const e = this.byId.get(ev.id);
           if (e) { this.byId.delete(ev.id); this.entries = this.entries.filter(x => x.id !== ev.id); }
@@ -114,7 +118,7 @@ export class VoiceInbox {
     return out;
   }
 
-  add({ id = null, text, speaker = 'you', source = 'manual', callId = null, session = null, audio = null, durationMs = null, at = null } = {}) {
+  add({ id = null, text, speaker = 'you', source = 'manual', callId = null, session = null, audio = null, durationMs = null, at = null, uncertain = false, uncertainReason = null, confidence = null } = {}) {
     if (id != null && !VOICE_ID_RE.test(String(id))) return { error: 'bad_id' };
     if (speaker != null && !VOICE_SPEAKERS.includes(speaker)) return { error: 'bad_speaker' };
     const clean = cleanText(text);
@@ -129,6 +133,12 @@ export class VoiceInbox {
       durationMs: Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : null,
     };
     if (clean.truncated) entry.truncated = true;
+    // A weak or repetitive transcript is still kept with its recording, but flagged as a guess to review.
+    if (uncertain === true) {
+      entry.uncertain = true;
+      entry.uncertainReason = ['uncertain', 'repeat', 'filler'].includes(uncertainReason) ? uncertainReason : 'uncertain';
+      if (typeof confidence === 'number' && Number.isFinite(confidence)) entry.confidence = Math.round(Math.min(1, Math.max(0, confidence)) * 1000) / 1000;
+    }
     this._append({ op: 'add', entry });
     this.entries.push(entry); this.byId.set(entry.id, entry);
     return { entry: this._view(entry), duplicate: false };
@@ -141,7 +151,7 @@ export class VoiceInbox {
     if (!clean) return { error: 'empty_text' };
     const at = this.now();
     this._append({ op: 'edit', id: e.id, text: clean.text, at });
-    e.text = clean.text; e.editedAt = at; delete e.truncated;
+    e.text = clean.text; e.editedAt = at; delete e.truncated; delete e.uncertain; delete e.uncertainReason; delete e.confidence;
     return { entry: this._view(e) };
   }
 

@@ -67,15 +67,24 @@ for data you are unwilling to send through Cloudflare.
 only for this origin (`Permissions-Policy: microphone=(self)`). Recordings are
 uploaded to the local server as raw audio for local whisper.cpp processing;
 nothing is sent to a third-party speech service. When you use the relay, the
-audio is forwarded through Cloudflare in memory like any other request.
-Speech-to-text output is untrusted text: it is shown as text, sent only after
-you trigger the action, and never executed. The voice APIs require the same
+audio is forwarded through Cloudflare in memory like any other request. The
+optional `whisper-server` receives in-memory WAVs and returns scores only on
+the loopback interface. Speech-to-text output is untrusted text: it is
+always shown as escaped text and never executed. A clear call transcript is
+sent automatically to the selected session when a call is active; a
+transcript scored as doubtful is kept with its recording for review and is
+not forwarded or used as an answer. Sending a doubtful note from the inbox
+requires an explicit saved edit confirming it. The voice APIs require the same
 session cookie as the rest of the console; write calls also require the
 `X-Claude-Desk` header and a JSON or audio content type. Recordings are served
 with `Cache-Control: private, no-store` so deleted audio is not replayed from a
-browser cache. `config/voice.json` is local configuration and is ignored by
-git. Without the optional local tools, the voice routes report themselves as
-unavailable and the rest of the console is unchanged.
+browser cache. Doubtful guesses retain `uncertain: true` with a constrained
+reason and rounded confidence until the owner saves a review. Fake engine
+tests use only temporary directories and loopback ports; no recordings or
+real inbox data are part of the test suite. `config/voice.json` is local
+configuration and is ignored by git. Without the optional local tools, the
+voice routes report themselves as unavailable and the rest of the console is
+unchanged.
 
 **Public metadata.** `GET /__desk_relay/status` and `/__desk_relay/health` on
 the Worker are intentionally unauthenticated. They reveal whether each role is

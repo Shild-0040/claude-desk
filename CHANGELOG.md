@@ -6,6 +6,52 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-31
+
+A follow-up to the first phone trial of voice: less waiting in the parts Claude
+Desk controls, and doubtful recognition is no longer sent as if it were what
+you said. This is a latency and reliability improvement, not a claim that every
+misheard sentence is fixed; the chosen local model is unchanged.
+
+### Changed
+
+- **Resident speech recognition.** When `whisper-server` is available beside
+  `whisper-cli`, one instance is started on a free loopback port at boot and
+  reused for each sentence instead of loading the model again for every
+  recognition job. It requests `verbose_json` WAV in memory so each transcript
+  can be scored. If the server is missing, times out, exits or rejects a
+  request, the same model falls back to `whisper-cli`; non-WAV audio is still
+  prepared with `ffmpeg`. `warmServer: false`, `serverBin`, `serverPort`,
+  `warmTimeoutMs` and `CD_VOICE_WARM=0` control the behaviour. Closing Claude
+  Desk stops the child recogniser. Status reports `stt.warm` and `warmState`
+  (`off`, `idle`, `starting`, `ready`, `fallback`).
+- **Shorter natural-pause hangover.** Calls close a sentence after 800 ms of
+  silence instead of 900 ms; dictation uses 800 ms instead of 950 ms. The
+  320 ms pre-roll, 350 ms minimum and 12 s upload cap are unchanged. Replaying
+  real phone recordings showed that the periodic pulses in the noisy second
+  recording can keep a purely pitch-based gate open too; the shipped
+  endpointer therefore keeps its energy gate with a bounded hysteresis.
+- **Doubtful text waits for you.** The transcription route now returns
+  `reliable`, a constrained `reason` and `confidence` when available.
+  Weak token scores (mean below 0.70 or average log-probability below -0.75),
+  phantom boilerplate and repeated loops are marked as guesses. A guess from
+  dictation is never inserted into the composer or silently thrown away:
+  its original recording and flagged text are kept in the inbox. A call speaks
+  a short local retry hint and keeps listening instead of forwarding the guess
+  to Claude or using it as a multiple-choice answer. The inbox shows
+  **识别存疑 · 待核对**, explains that nothing was sent, disables sending and
+  clears the hold only after an explicit saved review. The CLI fallback has no
+  scores and only receives the textual screens, not a confidence guarantee.
+
+### Added
+
+- `assessTranscript` pure helper and optional inbox fields `uncertain`,
+  `uncertainReason`, `confidence`; retries with the same upload id keep the
+  draft and verdict, and edits, deletions and reloads preserve the review state.
+- Backend tests with fake executables and a fake loopback server covering
+  process reuse, scoring, fallback and opt-out, plus HTTP and browser checks
+  of withheld dictation, inbox review and recovery to a clear call turn.
+
 ## [1.4.0] - 2026-12-31
 
 A voice pass. Claude Desk could already watch and steer Claude Code windows
@@ -294,7 +340,8 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Shild-0040/claude-desk/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Shild-0040/claude-desk/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Shild-0040/claude-desk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...v1.2.0

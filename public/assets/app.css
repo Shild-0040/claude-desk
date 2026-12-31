@@ -1238,6 +1238,9 @@ body.modal-open .main { -webkit-user-select: none; user-select: none; }
 .inbox-time { margin-left: auto; color: var(--faint); font-family: var(--font-mono); font-size: 10px; letter-spacing: -.01em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .inbox-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .inbox-edited { padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--warn) 11%, transparent); color: var(--warn); font-size: 10px; font-weight: 560; }
+.inbox-uncertain { padding: 1px 7px; border-radius: 5px; background: color-mix(in srgb, var(--warn) 17%, transparent); color: var(--warn); font-size: 10.5px; font-weight: 680; }
+.inbox-uncertain-note { margin: 7px 0 0; padding: 7px 9px; border-radius: 7px; background: color-mix(in srgb, var(--warn) 9%, transparent); color: var(--ink-soft); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.inbox-uncertain-note strong { color: var(--warn); font-weight: 680; }
 .inbox-text { margin: 6px 0 0; max-height: 264px; overflow-y: auto; color: var(--ink); font-size: 13.8px; line-height: 1.74; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; scrollbar-width: thin; }
 .inbox-item.is-claude .inbox-text { color: var(--ink-soft); font-size: 13.2px; line-height: 1.72; }
 .inbox-recording { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; }
