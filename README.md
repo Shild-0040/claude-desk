@@ -2,192 +2,281 @@
 
 # Claude Desk
 
-**Your terminal agents, in your pocket — without moving them off your computer.**
+**See what your Claude Code windows are doing — and answer them — from your phone.**
 
-A self-hosted, mobile-first web console that reads and drives the real Claude Code
-windows already running in your terminal, keeps your history private, and stays
-reachable through a fixed-address Cloudflare Worker relay.
+Self-hosted and open source. Your sessions stay on your own computer.
 
 English · [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Shild-0040/claude-desk/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Shild-0040/claude-desk)](https://github.com/Shild-0040/claude-desk/releases)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
 
----
+![Claude Desk on a laptop and on two phones: the session list, and a running task with its tool calls](docs/images/hero.png)
 
-## Why this exists
+## What is this?
 
-Most "remote Claude Code" tools wrap the CLI in a new session manager, so the
-agent you actually use in Terminal is not the one you control from your phone.
-Claude Desk takes the opposite route: it observes the transcripts and live
-processes that Claude Code already writes on your Mac, and types your phone
-messages back into those same terminal windows. Nothing is forked, migrated or
-re-hosted.
+Claude Code runs in a terminal window on your computer. As soon as you leave the
+desk you lose sight of it: you cannot see how far a task has got, and when it
+stops to ask a question, the question waits until you come back.
 
-The original way to reach it from outside the home network was an anonymous
-Cloudflare Quick Tunnel. Those hostnames rotate and connections drop. Claude
-Desk now ships its own tiny relay instead:
+Claude Desk is a small web app that runs on that same computer and shows those
+terminal windows in a browser on your phone.
 
-- **Cloudflare Worker + one SQLite-backed Durable Object** (`relay/worker`),
-  giving you a stable `https://<worker>.<subdomain>.workers.dev` address.
-- **One outbound WebSocket** from each computer (`scripts/relay-connector.mjs`);
-  no inbound ports, no port-forwarding, no third-party tunnel daemon.
-- **The relay is only a pipe.** Login, cookies, CSP, permissions and every
-  feature stay in the local server. Tokens never travel in URLs.
+- **Watch.** Every session, running or archived, in one list, with tool calls,
+  results and Markdown appearing as they happen.
+- **Answer.** When Claude Code asks you to choose, the options show up as
+  buttons. Tap one and it is typed into the window.
+- **Send.** Give the next instruction, or start a new task in a new terminal
+  window on the desktop, without getting up.
 
-## Features
+It does not make a second copy of your work. Claude Desk reads the transcript
+files that Claude Code already writes, and types into the same windows you use
+when you sit at the desk.
 
-- **One inbox for every live agent** — Claude Code sessions on this Mac,
-  optional DeepSeek Harness sessions, optional windows on a Windows bridge, and
-  archived conversations, merged into a single overview with online/busy
-  indicators.
-- **Talk to the original window** — messages are delivered one-to-one into the
-  real interactive process. Existing macOS Terminal-hosted windows are targeted
-  in place when possible; phone-started windows run inside a private `tmux`
-  server that Claude Desk supervises.
-- **Open new native windows from your phone** — choose Claude Code or
-  DeepSeek, pick an allow-listed workspace, and the window appears on the
-  desktop as a normal terminal you can also walk over to and type in.
-- **A phone outbox that does not lose messages** — send while a turn is
-  running and your text queues durably; withdraw a queued message, pause and
-  park work, or resume it later. An in-flight turn is never silently replayed
-  after a crash or restart.
-- **Readable names and explicit close** — auto-generated CLI codes become
-  folder-and-time titles or the first prompt; you can rename any window. Names
-  live in a private overlay and never touch Claude Code's files. Closing a
-  window requires confirmation and refuses to interrupt work unless you
-  explicitly confirm.
-- **Rich, private transcripts** — Markdown, syntax highlighting and sanitised
-  HTML rendered entirely client-side; images and large tool results are served
-  from your own cache. There is no telemetry and no analytics script.
-- **Installable PWA, zero build step** — a vanilla JS/CSS front end served by a
-  dependency-free Node.js backend.
-- **Security by default** — scrypt-hashed passcode, HMAC-signed `HttpOnly`
-  session cookies (`SameSite=Strict`, `Secure` behind TLS), strict CSP and
-  security headers, per-IP login throttling, constant-time relay token checks,
-  separate Windows-role token support, and server-held bridge cookies.
-- **Optional extras** — an opt-in Unix-socket DeskLink native bridge and a
-  legacy Quick Tunnel supervisor for networks where a fixed relay is not an
-  option.
+<table>
+  <tr>
+    <th width="33%"><img src="docs/images/phone-list.png" alt="Phone screen showing every session, with the one that needs an answer at the top" ></th>
+    <th width="33%"><img src="docs/images/phone-progress.png" alt="Phone screen showing a running task: the request, the files Claude Code read and edited, and the command it is running now" ></th>
+    <th width="33%"><img src="docs/images/phone-answer.png" alt="Phone screen showing a question from Claude Code with two tappable options" ></th>
+  </tr>
+  <tr>
+    <th align="center">Every window at a glance</th>
+    <th align="center">Watch a task run</th>
+    <th align="center">Answer where it stopped</th>
+  </tr>
+</table>
+
+The screens above show sample data. The web interface is currently written in
+Simplified Chinese.
+
+## How it works
+
+![Diagram: a phone connects to a Cloudflare Worker relay, which forwards each request to the Claude Desk server on the computer](docs/images/architecture.svg)
+
+- **On your computer**, a small Node.js server reads Claude Code's local
+  transcripts (read-only) and types into terminal windows through `tmux` and
+  Terminal.app.
+- **From anywhere else**, a Cloudflare Worker that you deploy in your own
+  account gives the console a fixed HTTPS address and forwards each request to
+  your computer. The computer opens one outbound connection and no inbound
+  ports.
+- **On the same computer**, simply open <http://127.0.0.1:8787>. No relay is
+  needed.
+
+Sign-in, cookies and every feature live in the local server. The relay only
+moves bytes and stores no conversations. See [relay/README.md](relay/README.md)
+for the protocol and operational notes.
 
 > [!WARNING]
-> Claude Desk can type into agents that are allowed to run shell commands and
-> edit files. Phone-started windows deliberately launch with the agent's
-> unattended presets (`--dangerously-skip-permissions` for Claude Code,
+> Claude Desk types into an agent that can run shell commands and edit files.
+> Windows started from the phone deliberately launch with the agent's
+> unattended presets (`--dangerously-skip-permissions` for Claude Code;
 > `danger-full-access` with approval policy `never` for the DeepSeek adapter).
-> Anyone who has your passcode effectively has that power. Read
+> **Anyone who has your passcode has that power.** Read
 > [SECURITY.md](SECURITY.md) before exposing an instance.
 
-## Architecture
+## Quick start
 
-```text
-  Phone / tablet / laptop browser
-        │  HTTPS  (passcode login → HttpOnly session cookie)
-        ▼
-  ┌──────────────────────────────────────────────────────────┐
-  │ Cloudflare Worker  "claude-desk-relay"      (relay/worker) │
-  │   Durable Object "gateway" — one SQLite-backed instance   │
-  │   /__desk_relay/tunnel   authenticated connector socket   │
-  │   /__desk_relay/status   public liveness metadata         │
-  │   /__win/*  → routed to the Windows-role connector        │
-  └──────────────────────────▲───────────────────────────────┘
-                             │  outbound WSS; first frame = AUTH(token, role)
-             ┌───────────────┴────────────────┐
-             │                                │
-   scripts/relay-connector.mjs        scripts/relay-connector.mjs
-   role = "mac"                       role = "win"   (optional)
-             │ HTTP to 127.0.0.1:8787           │ HTTP to your Windows bridge
-             ▼                                ▼
-  ┌─────────────────────────┐      ┌──────────────────────────────┐
-  │ Claude Desk local server │      │ Windows bridge (external,    │
-  │  auth · API · PWA assets │      │ not part of this repository) │
-  └───────────┬─────────────┘      └──────────────────────────────┘
-              │
-     tmux + Terminal.app windows · ~/.claude transcripts (read-only)
-     optional DeepSeek Harness adapter · private data/ dir
-```
-
-The connector protocol multiplexes HTTP requests over one WebSocket with a
-compact binary framing (`relay/shared/protocol.mjs`): one small response per
-frame when it fits, chunked frames up to 48 MiB otherwise. Heartbeats are plain
-text `ping`/`pong`, answered automatically by the Durable Object even while it
-is hibernating. See [relay/README.md](relay/README.md) for the protocol and
-operational details.
-
-## Repository layout
-
-```text
-server.mjs                    executable entry point (sets a private umask)
-src/
-  server.mjs                  HTTP server, routes, static files, auth wiring
-  auth.mjs                    scrypt passcode hash, HMAC sessions, login throttle
-  local-store.mjs, local.mjs  read-only catalogue of local Claude Code transcripts
-  dsh.mjs                     optional DeepSeek Harness adapter (macOS)
-  window-host.mjs             tmux-hosted windows & Terminal.app targeting
-  runner.mjs                  MacOutbox: durable queue, withdraw, pause, resume
-  remote.mjs, present.mjs     optional Windows bridge client & unified overview
-  titles.mjs                  readable titles + private rename overlay
-  native-bridge.mjs           opt-in DeskLink Unix-socket adapter
-  env.mjs                     clean environment for spawned terminals
-public/                       PWA: HTML/CSS/JS, service worker, vendored renderers
-scripts/
-  relay-connector.mjs         Worker relay connector (Node ≥ 22)
-  tunnel*.mjs                 optional legacy Quick Tunnel supervisor
-relay/
-  shared/protocol.mjs         frames shared by Worker and connector
-  worker/src/index.js         Worker + Relay Durable Object
-  worker/wrangler.jsonc       deployment definition
-  claude-desk-relay.plist.example   launchd template for the macOS connector
-bin/deepseek1214.mjs          optional interactive DeepSeek Harness launcher
-config/*.example.json         configuration templates (copy, never commit real ones)
-test/                         149 tests on the built-in node:test runner
-```
-
-## Requirements
-
-- **Node.js 22 or newer** (`.nvmrc` pins 22). No global frameworks.
-- **macOS** for the local backend: Claude Code's data under
-  `~/.claude/projects` and `~/.claude/sessions`, `tmux` for steering/new
-  windows, and Terminal.app for in-place delivery to existing windows. Viewing
-  history works without `tmux`; sending and opening windows need it.
-- A **Cloudflare account** (the free plan is sufficient for light personal use,
-  subject to Cloudflare's current limits) only if you want the fixed public
-  relay. Local-only use needs no account.
-- Optional: a Windows machine running a compatible bridge, the DeepSeek
-  Harness CLI, or `cloudflared` for the legacy Quick Tunnel script.
-
-## Quick start (local, macOS)
+You need macOS, Node.js 22 or newer, and Claude Code installed. `tmux` is
+optional for a first look, but required to send messages or open windows
+(`brew install tmux`).
 
 ```bash
 git clone https://github.com/Shild-0040/claude-desk.git
 cd claude-desk
 npm ci
-
-# 1. Create your private configuration.
-mkdir -p config && chmod 700 config
-cp config/secrets.example.json config/secrets.json
-
-# 2. Put a real passcode hash into passHash.
-node -e "import('./src/auth.mjs').then(m => console.log(m.hashPasscode(process.argv[1])))" 'choose-a-long-unique-passcode'
-
-# 3. Put a random secret into sessionSecret (64 hex chars).
-openssl rand -hex 32
-
-# 4. Edit config/secrets.json with those two values, then lock it down.
-chmod 600 config/secrets.json
-
-# 5. Start the server.
+npm run setup      # creates config/secrets.json and shows your passcode once
 npm start
 ```
 
-Open <http://127.0.0.1:8787> and sign in with the passcode you hashed. Runtime
-state is created under `data/` and is private to your account. Keep the
-terminal running; for an always-on setup use your preferred supervisor
-(`launchd`, `tmux`, `systemd`, etc.).
+Open <http://127.0.0.1:8787> and sign in with that passcode. Sessions that
+already exist on the computer show up in the list.
 
-`config/secrets.json` fields:
+`npm run setup` asks you to type a passcode or generates one for you, stores
+only its scrypt hash together with a random session secret, and writes
+`config/secrets.json` with owner-only permissions. To script it, or to replace
+the file later:
+
+```bash
+npm run setup -- --passcode "a long passcode of your own"
+npm run setup -- --force          # new passcode and session secret; signs every device out
+```
+
+Keep the terminal running. For an always-on setup, use the supervisor you
+prefer (`launchd`, `tmux`, and so on). If `config/secrets.json` is missing or
+broken when the server starts, it says so and points to `npm run setup`.
+
+## Use it from your phone
+
+The server listens on `127.0.0.1` only, and that is where it should stay. To
+reach it from a phone, put the relay in front of it:
+
+```bash
+# 1. Deploy the Worker to your own Cloudflare account.
+cd relay/worker
+npm ci --include=dev
+npx wrangler login                            # opens your browser
+npx wrangler secret put RELAY_TOKEN           # paste a fresh secret, e.g. openssl rand -hex 32
+npx wrangler secret put WIN_RELAY_TOKEN       # optional, only for a Windows connector
+npx wrangler deploy                           # prints https://claude-desk-relay.<subdomain>.workers.dev
+
+# 2. Configure and start the connector on the computer.
+cd ../..
+cp config/relay.example.json config/relay.json
+# edit "url" and "token" (the same value you stored as RELAY_TOKEN), then:
+chmod 600 config/relay.json
+npm run relay
+```
+
+Open the `workers.dev` address on your phone and sign in with the same
+passcode. The address stays the same across restarts, so you can add the page
+to your home screen like an app.
+
+The full steps, an optional `launchd` template for the connector and
+troubleshooting are in [relay/README.md](relay/README.md). `scripts/tunnel.mjs`
+is an older alternative based on a Cloudflare Quick Tunnel. It needs no
+account, but its address changes on every restart and free tunnels throttle
+browsers, so treat it as a fallback.
+
+## Features
+
+- **One list for every session.** Claude Code sessions on this Mac and archived
+  conversations, plus optional DeepSeek Harness sessions and windows from a
+  Windows bridge. Each shows whether it is running, waiting for you, idle or
+  closed.
+- **Messages go to the real window.** Existing Terminal windows are used in
+  place when possible. Windows started from the phone run in a private `tmux`
+  server, and you can walk over and type into them too.
+- **Open a new window from the phone.** Choose Claude Code or DeepSeek and an
+  allow-listed workspace, and a normal terminal window appears on the desktop.
+- **An outbox that does not lose text.** Messages typed while a task is running
+  are queued on the computer and sent when the window is free. Withdraw a
+  queued message, pause a running task, resume later. A message that is already
+  being handled is never replayed after a crash or restart.
+- **Readable names.** Auto-generated CLI codes become folder-and-time titles or
+  the first prompt. Rename any window. Names live in a private overlay and
+  never touch Claude Code's files. Closing a window asks for confirmation and
+  refuses to interrupt work unless you insist.
+- **A nudge when you are needed.** With the page open in a tab, the browser can
+  notify you when a window finishes or is waiting for your answer. Allow
+  notifications from the "需要你选择" badge.
+- **Rendered locally.** Markdown, syntax highlighting and sanitised HTML are
+  rendered in the browser. Images and large tool results are served from the
+  local cache. There is no telemetry and no analytics script.
+- **No build step.** A vanilla JS and CSS front end served by a Node.js
+  backend whose only runtime dependency is used by an optional legacy tunnel.
+- **Defensive defaults.** Scrypt-hashed passcode, HMAC-signed `HttpOnly`
+  session cookies, strict Content Security Policy, per-IP login throttling and
+  constant-time token checks.
+
+<details>
+<summary>More screens</summary>
+
+The same console in a desktop browser:
+
+![Claude Desk in a desktop browser: session list on the left, the selected conversation on the right](docs/images/desktop.png)
+
+Starting a new window from the phone. The notice about unattended mode is part of the dialog:
+
+![Phone screen showing the new-window dialog with a warning that new windows run without per-item approval](docs/images/phone-new-window.png)
+
+</details>
+
+## Claude Code already has Remote Control
+
+It does. [Remote
+Control](https://code.claude.com/docs/en/remote-control) mirrors a session that
+runs on your computer to claude.ai and the Claude mobile app. If that fits the
+way you work, it takes less setup than this project.
+
+Claude Desk was written for the cases where it is not available or not wanted.
+According to Claude Code's documentation at the time of writing, Remote Control
+requires a Claude subscription sign-in and sends the conversation through
+Anthropic's servers. Claude Desk takes a different route:
+
+- **It does not call Claude.** It reads the transcript files Claude Code
+  already writes and types into the terminal. So it works with however Claude
+  Code is signed in: a subscription, API keys, a cloud provider or a custom
+  gateway.
+- **It runs on your hardware.** The server is on your computer and the relay is
+  deployed in your own Cloudflare account. Conversation history is stored only
+  on your machine.
+- **It lists other terminal agents too.** DeepSeek Harness sessions appear
+  next to Claude Code through an experimental adapter.
+- **It is built for typing on a phone.** Text sent while a task is running
+  waits in a queue and can be withdrawn. Questions become buttons.
+
+The trade-offs are real. You run and secure the server and the relay yourself.
+The interface is Simplified Chinese only for now. And because Claude Desk
+relies on Claude Code's terminal interface and local file layout, a Claude Code
+update can break it until it is adapted.
+
+## Security and privacy
+
+- **Single-owner tool.** There are no accounts or roles. One passcode guards
+  everything, and every signed-in device has full control.
+- **Your data stays on your computer.** Transcripts, caches, extracted images,
+  window names and queued messages live in the `data/` directory on your
+  machine. Claude Desk has no cloud backend of its own: it sends them only to
+  a browser that has signed in.
+- **The relay is a pipe.** It forwards traffic in memory and stores no prompts
+  or responses. Cloudflare still carries the bytes and terminates TLS, as with
+  any reverse proxy. If that is not acceptable for some work, do not send that
+  work through it.
+- **Two public endpoints.** `/__desk_relay/status` and `/health` on the relay
+  answer without a sign-in and reveal whether each computer is online. Keep
+  personal details out of the connector `label`.
+- **No independent audit.** This is a personal project shared in the hope that
+  it is useful. The full threat model, a hardening checklist and how to report
+  a problem privately are in [SECURITY.md](SECURITY.md).
+
+## Limitations
+
+- **macOS only.** The backend relies on Terminal.app, `tmux` and the way Claude
+  Code stores sessions on a Mac. Windows windows can be merged in through a
+  separate bridge program that is not part of this repository. Without one,
+  Windows simply shows as offline and everything else works.
+- **Simplified Chinese interface.** Code, comments and these documents are in
+  English. Help with translations is welcome.
+- **Not a supported API.** Claude Code's terminal interface and local files are
+  not a stable interface for other tools, so updates to Claude Code may need a
+  fix here.
+- **Large content is slower.** Big transcripts and images can take a few
+  seconds through the relay. Responses above 48 MiB and requests above 512 KiB
+  are rejected by design.
+- **No service guarantee.** The relay is sized for one person. Cloudflare's
+  plan limits and terms can change; read them before you depend on it.
+
+## Questions people ask
+
+**Do my sessions have to be moved or restarted?**
+No. Claude Desk reads what Claude Code already writes and types into the
+windows that already exist. Nothing is forked, migrated or re-hosted.
+
+**Can I use it with API keys or a custom gateway?**
+Yes. Claude Desk does not talk to Claude at all. Whatever setup Claude Code
+itself uses on that computer keeps working.
+
+**What happens to a message I send while a task is still running?**
+It waits in the queue on the computer and goes out when the window is free.
+Until then you can take it back.
+
+**Can several people share one console?**
+Not safely. The passcode gives full control over every connected window, and
+there is no way to give someone read-only access.
+
+**Is there an English interface?**
+Not yet. The interface is Simplified Chinese. English documentation is
+complete, and translation help is welcome.
+
+<details>
+<summary>Configuration reference</summary>
+
+`config/secrets.json` is created by `npm run setup` and has these fields:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -197,7 +286,7 @@ terminal running; for an always-on setup use your preferred supervisor
 | `remoteBaseUrl` | no | Base URL of an optional Windows bridge or its relay route (`…/__win`). `CW_BASE_URL` overrides it. |
 | `remoteCookie` | no | Session cookie for that bridge, held only on the server and never sent to browsers. |
 
-Useful environment variables:
+Environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -210,124 +299,56 @@ Useful environment variables:
 | `DSH_PROFILE` | `prod` | Gateway profile name. |
 | `DESKLINK_NATIVE_SOCKET` | unset (disabled) | Enables the opt-in DeskLink Unix-domain-socket bridge. |
 
-> The project ships **no** credentials, passcodes or model-gateway URLs. If a
-> gateway variable is missing, only the optional DeepSeek path reports
-> unavailable; Claude Code sessions are unaffected.
+The project ships no credentials, passcodes or model-gateway URLs. If a
+gateway variable is missing, only the optional DeepSeek path reports
+unavailable; Claude Code sessions are unaffected.
 
-## Public access with the fixed relay
+Optional integrations:
 
-This is the recommended way to reach Claude Desk from your phone. Full steps,
-templates and troubleshooting live in [relay/README.md](relay/README.md); the
-short version:
+- **DeepSeek Harness (macOS, experimental).** `src/dsh.mjs` adds a terminal
+  front end for a separately installed DeepSeek Harness runtime and lists its
+  sessions in the same overview. It is off the critical path: without the
+  runtime and a configured gateway the rest of the app works normally. To try
+  it, set `DSH_GATEWAY_URL`, provide a credentials file (or place it at the
+  default path above), keep the external `dsh` CLI available, and launch
+  through `bin/deepseek1214.mjs`. This adapter runs with full access and no
+  approval prompts. Interfaces of third-party runtimes change, so treat it as a
+  reference integration.
+- **Windows bridge.** The Mac server can merge windows from a separate Windows
+  bridge that speaks the JSON endpoints under `/api/…` and stores its session
+  in `remoteCookie`. The relay's `win` role forwards `/__win/*` to a connector
+  running on that machine. The author's Windows bridge implementation is not
+  distributed in this repository; the client code, role routing and
+  configuration templates are provided so a compatible bridge can be connected.
+- **DeskLink native bridge.** Setting `DESKLINK_NATIVE_SOCKET` enables an
+  in-process Unix-domain-socket JSON RPC server for a native host such as the
+  author's DeskLink. Token verification can use `DESKLINK_NATIVE_TOKEN_FILE`
+  or `DESKLINK_NATIVE_TOKEN_SHA256`. It stays dormant unless the socket
+  variable is present.
 
-```bash
-# 1. Deploy the Worker to your own Cloudflare account.
-cd relay/worker
-npm ci --include=dev
-npx wrangler login                 # opens your browser for OAuth
-npx wrangler secret put RELAY_TOKEN       # paste a fresh secret, e.g. openssl rand -hex 32
-npx wrangler secret put WIN_RELAY_TOKEN   # optional, only for a Windows connector
-npx wrangler deploy                # prints https://claude-desk-relay.<subdomain>.workers.dev
+</details>
 
-# 2. Configure and start the Mac connector.
-cd ../..
-cp config/relay.example.json config/relay.json
-# edit url + token (the same value you stored as RELAY_TOKEN), then:
-chmod 600 config/relay.json
-npm run relay
-```
-
-Open your `https://…workers.dev` address on your phone: it is served by the
-same local server through the relay, so sign in with the same passcode.
-`GET https://…/__desk_relay/status` should report `connectors.mac.online: true`.
-
-For an always-on connector on macOS, copy
-[`relay/claude-desk-relay.plist.example`](relay/claude-desk-relay.plist.example),
-replace the `__PLACEHOLDERS__`, install it in `~/Library/LaunchAgents/` and
-bootstrap it with `launchctl`. The connector keeps `data/relay-state.json`
-updated, and with `"publish": true` also writes `data/public_url.txt` and
-`data/tunnel-state.json` for scripts that look for the current address.
-
-The legacy `scripts/tunnel.mjs` supervisor (Quick Tunnel / opt-in localtunnel)
-is kept for reference and fallback only. Its hostname rotates on every restart
-and free tunnels throttle browsers; prefer the relay.
-
-## Optional integrations
-
-### DeepSeek Harness (macOS, experimental)
-
-`src/dsh.mjs` adds an interactive terminal front end for a separately installed
-DeepSeek Harness runtime and projects its sessions into the same overview. It
-is off the critical path: without the runtime and a configured gateway the rest
-of the app works normally. To try it, set `DSH_GATEWAY_URL`, provide a
-credentials file (or place it at the default path above), keep the external
-`dsh` CLI available, and launch through `bin/deepseek1214.mjs` (symlink it as
-`~/.local/bin/deepseek1214` or point `CLAUDE_DESK_DSH_BIN` at it). This adapter
-runs with full access and no approval prompts. Interfaces of third-party
-runtimes change; treat it as a reference integration.
-
-### Windows bridge
-
-The Mac server can merge windows from a separate Windows bridge that speaks the
-JSON endpoints under `/api/…` and stores its session in `remoteCookie`. The
-relay's `win` role forwards `/__win/*` to a connector running on that machine.
-The author's Windows bridge implementation is **not** distributed in this
-repository; the client code, role routing and configuration templates are
-provided so a compatible bridge can be connected. With no bridge configured,
-Windows simply shows as offline and all local features work.
-
-### DeskLink native bridge
-
-Setting `DESKLINK_NATIVE_SOCKET` enables an in-process Unix-domain-socket JSON
-RPC server for a native host such as the author's DeskLink. Token verification
-can use `DESKLINK_NATIVE_TOKEN_FILE` or `DESKLINK_NATIVE_TOKEN_SHA256`. It is
-dormant unless the socket variable is present.
-
-## Testing
+## Development
 
 ```bash
-npm test                                  # 149 tests, Node's built-in runner
+npm test                                         # Node's built-in test runner
 cd relay/worker && npm ci --include=dev
-npx wrangler deploy --dry-run --outdir dist   # bundles the Worker locally
+npx wrangler deploy --dry-run --outdir dist      # bundles the Worker locally, no deploy
 ```
 
-Tests use isolated temporary directories and fake bridges; they do not read
-your real `~/.claude`, need Cloudflare credentials, or modify your running
-instance. CI runs the suite on macOS with Node 24 and validates the Worker bundle
-on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml).
-
-## Security, privacy and limitations
-
-- **Single-owner tool.** There are no user accounts or roles: one passcode
-  guards everything and every signed-in device has full control.
-- **Data location.** Transcripts, caches, extracted images, titles and outbox
-  state stay in `data/` on your machine. The relay forwards traffic in memory
-  and stores no prompts or responses; Cloudflare still terminates TLS and
-  carries the bytes, as with any reverse proxy.
-- **Public status metadata.** `/__desk_relay/status` and `/health` on the relay
-  are unauthenticated liveness endpoints. Do not put personal details in the
-  connector `label`.
-- **Free-tier reality.** The relay uses one Durable Object per gateway, small
-  frames and hibernatable WebSockets to be frugal, but Cloudflare's free plan
-  has no SLA and its allowances can change. Self-host or upgrade if you need an
-  uptime commitment.
-- **Large payloads are slower.** Big transcripts and images may take seconds
-  through the relay, and individual responses above 48 MiB or requests above
-  512 KiB are rejected by design.
-- **Language.** The web interface is currently written in Simplified Chinese.
-  Code, comments and these documents are in English.
-- **No warranty.** This is a personal project shared in the hope it is useful.
-  It has not been independently audited; see [SECURITY.md](SECURITY.md) for the
-  threat model and how to report issues privately.
+Tests use isolated temporary directories and fake bridges. They do not read
+your real `~/.claude`, need Cloudflare credentials or touch a running instance.
+CI runs the suite on macOS with Node 24 and validates the Worker bundle on
+Linux. The project layout, coding style and test conventions are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contributing
 
 Issues and pull requests are welcome. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md), follow the
-[Code of Conduct](CODE_OF_CONDUCT.md), and never paste real secrets or
-transcripts into a public thread. Third-party components are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); release notes are in
-[CHANGELOG.md](CHANGELOG.md).
+[CONTRIBUTING.md](CONTRIBUTING.md), follow the [Code of Conduct](CODE_OF_CONDUCT.md),
+and never paste real secrets or transcripts into a public thread. Third-party
+components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md);
+release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

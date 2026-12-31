@@ -6,6 +6,35 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `npm run setup` (`scripts/setup.mjs`): a first-run helper that asks for a
+  passcode or generates a six-word one, stores only its scrypt hash with a
+  random `sessionSecret`, and writes `config/secrets.json` with owner-only
+  permissions. Non-interactive use: `npm run setup -- --passcode TEXT`;
+  `--force` replaces an existing file and keeps its other keys.
+- Clear startup messages. When `config/secrets.json` is missing, unreadable as
+  JSON or lacks a valid `passHash` / `sessionSecret`, the server now names the
+  problem and points to `npm run setup` instead of printing a bare error code.
+
+### Changed
+
+- README (English and Simplified Chinese) rewritten around what a new visitor
+  needs first: a short explanation, real screenshots of the interface (with
+  sample data), a diagram of how the phone, relay and computer connect, a
+  three-command quick start, an honest note on how the project relates to
+  Claude Code's own Remote Control, and a FAQ. Configuration tables and the
+  optional integrations moved into collapsible reference sections; the
+  repository layout lives in `CONTRIBUTING.md`.
+- Login page: replaced two security claims that the deployment does not make
+  ("end-to-end protected", "never shared with any third party") with an
+  accurate description (passcode-protected; served by your own computer). The
+  relay terminates TLS at Cloudflare, as `SECURITY.md` already documents.
+- CI: upgrade `actions/checkout` from v4 to v7 and `actions/setup-node` from v4
+  to v7 (Dependabot PRs #1 and #2). No runtime code or package contents
+  changed.
+- Test suite is now 157 tests.
+
 ### Security
 
 - Override the `ws` dependency that `relay/worker`'s dev toolchain pulls in via
@@ -19,14 +48,6 @@ All notable changes to Claude Desk are documented here. The format follows
 - Add `test/relay-worker-dependencies.test.mjs`: it asserts the worker override
   and lockfile stay on a patched `ws`, and that both lockfiles resolve packages
   only from the public npm registry.
-
-### Changed
-
-- CI: upgrade `actions/checkout` from v4 to v7 and `actions/setup-node` from v4
-  to v7 (Dependabot PRs #1 and #2). The macOS test job and the Linux Worker
-  bundle check both pass on the combined upgrade. No runtime code or package
-  contents changed.
-- Test suite is now 151 tests.
 
 ## [1.0.1] - 2026-12-30
 
