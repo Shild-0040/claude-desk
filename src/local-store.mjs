@@ -6,6 +6,20 @@ import path from 'node:path';
 import os from 'node:os';
 import { FORMAT_VERSION, rebuildTranscriptCursor } from './local.mjs';
 import { isAutoTitle, readableTitle } from './titles.mjs';
+import { rebuildTranscriptsInParallel } from './parse-pool.mjs';
+
+/**
+ * Worker threads for the cold-start parse pool. Measured on a 10-core Apple
+ * Silicon Mac, six workers plus the main thread was the sweet spot: more workers
+ * (8 or 10) only added memory-bandwidth contention and ran slower. Small
+ * machines keep one core for the HTTP server and the live-session reader.
+ */
+function defaultParallelWorkers() {
+  try {
+    const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    return Math.max(0, Math.min(6, cores - 1));
+  } catch { return 0; }
+}
 
 /**
  * Recursive discovery of *.jsonl transcripts that remembers each directory's
@@ -63,7 +77,12 @@ function pidAlive(pid) {
 }
 
 export class LocalVault {
-  constructor({ projectsDir, registryDir, cacheDir, assetsDir, throttleMs = 700, persistDelayMs = 5000, persistThreshold = 48 } = {}) {
+  constructor({
+    projectsDir, registryDir, cacheDir, assetsDir, throttleMs = 700, persistDelayMs = 5000, persistThreshold = 48,
+    // Cold start only: files at least this large in total are rebuilt on a worker pool.
+    // Set parallelWorkers to 0 to keep every parse on the main thread.
+    parallelWorkers = defaultParallelWorkers(), parallelMinBytes = 4 * 1024 * 1024,
+  } = {}) {
     const home = os.homedir();
     this.projectsDir = projectsDir || path.join(home, '.claude', 'projects');
     this.registryDir = registryDir || path.join(home, '.claude', 'sessions');
@@ -72,6 +91,9 @@ export class LocalVault {
     this.throttleMs = throttleMs;
     this.persistDelayMs = persistDelayMs;
     this.persistThreshold = persistThreshold;
+    this.parallelWorkers = parallelWorkers;
+    this.parallelMinBytes = parallelMinBytes;
+    this._parallelTried = false;
     this._dirty = new Map(); // id -> latest {base, messages} awaiting a coalesced cache write
     this._persistTimer = null;
     this.convs = new Map();
@@ -85,7 +107,7 @@ export class LocalVault {
     this._lazy = new Map(); // id -> { bodyPath, meta } : verified cache entry whose message body is read on first open
     this._walker = new TranscriptWalker(this.projectsDir);
     this._live = new Map(); // id -> memoised live metadata (see _applyLive)
-    this.diagnostics = { rebuilt: 0, fromCache: 0, incremental: 0, tailBytesRead: 0, tailFallbacks: 0, failed: 0, persisted: 0, persistFailed: 0 };
+    this.diagnostics = { rebuilt: 0, parallelRebuilt: 0, fromCache: 0, incremental: 0, tailBytesRead: 0, tailFallbacks: 0, failed: 0, persisted: 0, persistFailed: 0 };
   }
 
   _readRegistry() {
@@ -139,62 +161,135 @@ export class LocalVault {
     this.files = found;
     for (const id of [...this.metas.keys()]) if (!found.has(id)) { this.metas.delete(id); this.convs.delete(id); this._tails.delete(id); this._live.delete(id); this._lazy.delete(id); this._forgetDirty(id); }
     for (const id of this._live.keys()) if (!this._base.has(id)) this._live.delete(id);
+    // First scan of this instance with no in-memory state: inactive transcripts go
+    // to the worker pool, while the main thread handles live sessions (and any
+    // cache hits) at the same time. Both sides work on disjoint ids.
+    let cold = null;
+    if (!this._parallelTried && this._base.size === 0 && this._lazy.size === 0 && this.convs.size === 0) {
+      this._parallelTried = true;
+      cold = this._beginColdParallel(found);
+    }
     for (const [id, file] of found) {
-      let st;
-      try { st = fs.statSync(file); } catch { continue; }
-      const version = `${st.size}:${Math.round(st.mtimeMs)}`;
-      let base = this._base.get(id);
-      if (!base || base.version !== version) {
-        // Fast path: the file only grew and our cursor can prove the consumed
-        // prefix is unchanged. Parse just the appended complete lines.
-        const cursor = base ? this._tails.get(id) : null;
-        let tail = null;
-        if (cursor) {
-          const readBefore = cursor.bytesRead;
-          try { tail = cursor.tryAppend(st); } catch { tail = null; }
-          if (tail) {
-            this.diagnostics.incremental++;
-            this.diagnostics.tailBytesRead += Math.max(0, cursor.bytesRead - readBefore);
-            // Large active transcripts change while a turn streams. Keep the
-            // in-memory projection exact immediately, but coalesce their cache
-            // rewrites so a poll never pays for serialising the whole history.
-            this._adopt(id, tail.conv, tail.meta, { defer: tail.conv.messages.length >= this.persistThreshold });
-            base = tail.meta;
-            this._base.set(id, base);
-          } else {
-            this._tails.delete(id);
-            this.diagnostics.tailFallbacks++;
-          }
-        }
-        if (!tail) {
-          base = await this._loadOrRebuild(id, file, st);
-          if (base) this._base.set(id, base);
-        }
-      }
-      if (!base) continue;
-      this.metas.set(id, this._applyLive(base));
+      if (cold?.ids.has(id)) continue;
+      await this._refreshOne(id, file);
+    }
+    if (cold) {
+      await cold.promise;
+      // A file a worker could not finish, or that changed while it was parsed, is
+      // rebuilt here on the main thread. The pool can cost time, never coverage.
+      for (const id of cold.ids) if (!this.metas.has(id)) await this._refreshOne(id, found.get(id));
     }
   }
 
-  async _loadOrRebuild(id, file, st) {
-    const metaPath = path.join(this.cacheDir, `${id}.meta.json`);
-    const msgPath = path.join(this.cacheDir, `${id}.json`);
+  /** Bring one transcript's metadata up to date: tail-append, cached metadata, or full rebuild. */
+  async _refreshOne(id, file) {
+    let st;
+    try { st = fs.statSync(file); } catch { return; }
     const version = `${st.size}:${Math.round(st.mtimeMs)}`;
-    try {
-      if (fs.existsSync(metaPath) && fs.existsSync(msgPath)) {
-        const disk = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-        if (disk.format === FORMAT_VERSION && disk.version === version) {
-          // Metadata is enough to list a conversation. Reading and parsing every
-          // cached message body up front cost seconds on large histories; the body
-          // is verified and projected on first open instead. Its format marker and
-          // metadata version were written together as the commit record.
-          this.convs.delete(id);
-          this._lazy.set(id, { bodyPath: msgPath, meta: disk });
-          this.diagnostics.fromCache++;
-          return disk;
+    let base = this._base.get(id);
+    if (!base || base.version !== version) {
+      // Fast path: the file only grew and our cursor can prove the consumed
+      // prefix is unchanged. Parse just the appended complete lines.
+      const cursor = base ? this._tails.get(id) : null;
+      let tail = null;
+      if (cursor) {
+        const readBefore = cursor.bytesRead;
+        try { tail = cursor.tryAppend(st); } catch { tail = null; }
+        if (tail) {
+          this.diagnostics.incremental++;
+          this.diagnostics.tailBytesRead += Math.max(0, cursor.bytesRead - readBefore);
+          // Large active transcripts change while a turn streams. Keep the
+          // in-memory projection exact immediately, but coalesce their cache
+          // rewrites so a poll never pays for serialising the whole history.
+          this._adopt(id, tail.conv, tail.meta, { defer: tail.conv.messages.length >= this.persistThreshold });
+          base = tail.meta;
+          this._base.set(id, base);
+        } else {
+          this._tails.delete(id);
+          this.diagnostics.tailFallbacks++;
         }
       }
+      if (!tail) {
+        base = await this._loadOrRebuild(id, file, st);
+        if (base) this._base.set(id, base);
+      }
+    }
+    if (!base) return;
+    this.metas.set(id, this._applyLive(base));
+  }
+
+  /** A cache entry whose metadata matches `version`, or null when missing, stale or corrupt. */
+  _cachedMeta(id, version) {
+    const metaPath = path.join(this.cacheDir, `${id}.meta.json`);
+    const msgPath = path.join(this.cacheDir, `${id}.json`);
+    try {
+      if (!fs.existsSync(metaPath) || !fs.existsSync(msgPath)) return null;
+      const disk = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (disk.format === FORMAT_VERSION && disk.version === version) return { disk, msgPath };
     } catch { /* corrupt cache → rebuild from source-of-truth transcript */ }
+    return null;
+  }
+
+  /**
+   * First-ever start on a large corpus: parse inactive transcripts in parallel.
+   * Workers write the cache themselves and hand back only metadata, so the main
+   * thread stores a lazy entry and never holds those message bodies until opened.
+   * Sessions with a live registry entry stay on the main thread below, because an
+   * in-memory tail cursor is what makes their frequent appends cheap to follow.
+   * Any file a worker could not finish (or that changed mid-parse) is simply left
+   * for the ordinary scan, which rebuilds it on the main thread.
+   */
+  _beginColdParallel(found) {
+    if (!(this.parallelWorkers > 0) || found.size < 3) return null;
+    const jobs = [];
+    let totalBytes = 0;
+    for (const [id, file] of found) {
+      if (this._registry.has(id)) continue; // live sessions stay with the main thread's tail cursors
+      let st;
+      try { st = fs.statSync(file); } catch { continue; }
+      const version = `${st.size}:${Math.round(st.mtimeMs)}`;
+      if (this._cachedMeta(id, version)) continue; // valid cache entries are picked up as lazy hits by _refreshOne
+      jobs.push({ id, file, size: st.size, version });
+      totalBytes += st.size;
+    }
+    if (jobs.length < 2 || totalBytes < this.parallelMinBytes) return null;
+    const ids = new Set(jobs.map((job) => job.id));
+    const promise = (async () => {
+      let results;
+      try {
+        results = await rebuildTranscriptsInParallel(jobs, { cacheDir: this.cacheDir, assetsDir: this.assetsDir, workers: Math.min(this.parallelWorkers, jobs.length) });
+      } catch { return; /* the main-thread scan is the fallback for every file */ }
+      for (const job of jobs) {
+        const result = results.get(job.id);
+        if (!result?.ok || !result.meta || result.meta.version !== job.version) continue;
+        let current;
+        try { current = fs.statSync(job.file); } catch { continue; }
+        if (`${current.size}:${Math.round(current.mtimeMs)}` !== job.version) continue; // grew while parsing: rebuild on the main thread
+        const base = { ...result.meta };
+        delete base.live; delete base.status; delete base.pid; delete base.name;
+        this._base.set(job.id, base);
+        this._lazy.set(job.id, { bodyPath: path.join(this.cacheDir, `${job.id}.json`), meta: base });
+        this.metas.set(job.id, this._applyLive(base));
+        this.diagnostics.rebuilt++;
+        this.diagnostics.parallelRebuilt++;
+      }
+    })();
+    return { ids, promise };
+  }
+
+  async _loadOrRebuild(id, file, st) {
+    const version = `${st.size}:${Math.round(st.mtimeMs)}`;
+    const cached = this._cachedMeta(id, version);
+    if (cached) {
+      // Metadata is enough to list a conversation. Reading and parsing every
+      // cached message body up front cost seconds on large histories; the body
+      // is verified and projected on first open instead. Its format marker and
+      // metadata version were written together as the commit record.
+      this.convs.delete(id);
+      this._lazy.set(id, { bodyPath: cached.msgPath, meta: cached.disk });
+      this.diagnostics.fromCache++;
+      return cached.disk;
+    }
     return this._rebuild(id, file, st);
   }
 

@@ -52,6 +52,7 @@ for real is described in [relay/README.md](relay/README.md). Do not commit
 | --- | --- |
 | `server.mjs`, `src/server.mjs` | HTTP server, auth, API routes, static files |
 | `src/local-store.mjs`, `src/local.mjs` | Read-only projection of local Claude Code transcripts |
+| `src/parse-pool.mjs`, `src/transcript-worker.mjs` | Worker pool that rebuilds inactive transcripts on the first cold start |
 | `src/dsh.mjs` | Optional DeepSeek Harness adapter on macOS |
 | `src/window-host.mjs` | tmux-hosted terminal windows and Terminal.app targeting |
 | `src/runner.mjs` | Durable phone outbox: queue, withdraw, pause, resume |

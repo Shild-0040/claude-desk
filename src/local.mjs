@@ -37,7 +37,8 @@ export function saveBase64Asset(data, mime, assetsDir) {
   const dest = path.join(assetsDir, `${id}.${ext}`);
   if (!fs.existsSync(dest)) {
     fs.mkdirSync(assetsDir, { recursive: true, mode: 0o700 });
-    const tmp = `${dest}.${process.pid}.tmp`;
+    // Unique per call: parallel rebuild workers share one pid and may extract the same image at once.
+    const tmp = `${dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, buf, { mode: 0o600 });
     fs.renameSync(tmp, dest);
   }

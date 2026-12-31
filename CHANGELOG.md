@@ -6,6 +6,44 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
+A cold-start pass. The first launch on a large transcript corpus used to parse
+every file one after another on the main thread. Inactive transcripts are now
+rebuilt in parallel on a small worker pool while the main thread handles live
+sessions and cache hits at the same time.
+
+### Added
+
+- `src/parse-pool.mjs`, `src/transcript-worker.mjs`: a bounded worker pool for
+  the first-ever scan (`LocalVault.parallelWorkers`, default `min(6, cores - 1)`;
+  `0` disables it; `parallelMinBytes` defaults to 4 MiB). Workers parse a
+  transcript, write its cache body and metadata themselves, and return only the
+  small metadata object, so message bodies never cross the thread boundary and
+  the main thread keeps lazy entries instead of every body. Jobs are handed out
+  largest first; a per-file error is reported and retried on the main thread,
+  and a fatal worker failure stops the pool and returns what finished, so the
+  pool can cost time but never coverage. Small corpora and warm restarts never
+  start threads.
+- `LocalVault.diagnostics.parallelRebuilt` counts the sessions rebuilt by
+  workers.
+- `test/parallel-rebuild.test.mjs`: worker-written cache equals a full parse
+  (including a shared extracted image), live sessions keep their tail cursors,
+  appends stay incremental, dormant sessions re-parse once then tail, small
+  corpora stay on the main thread, and the pool can be disabled.
+
+### Changed
+
+- **Faster first start.** On the 368-transcript, 1.9 GB corpus used for
+  development, cold init fell from 19.75 s to 6.3–6.8 s (about 3×). The pool
+  rebuilt 361 inactive sessions; the 7 sessions with a live registry entry
+  stayed on the main thread so their frequent appends remain incrementally
+  tailed. More workers were not better: 8 or 10 threads measured slower than 6
+  because of memory-bandwidth contention, which is why the default is capped.
+- `saveBase64Asset` now uses a random temporary file name, so several rebuild
+  workers extracting the same image concurrently cannot collide.
+- Test suite is now 173 tests (was 170).
+
 ## [1.2.0] - 2026-12-31
 
 A performance pass over the local server and its polling protocol. No change
@@ -178,7 +216,8 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Shild-0040/claude-desk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Shild-0040/claude-desk/compare/v1.0.0...v1.0.1
