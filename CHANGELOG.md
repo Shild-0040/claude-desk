@@ -6,12 +6,27 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Override the `ws` dependency that `relay/worker`'s dev toolchain pulls in via
+  `wrangler → miniflare` (miniflare pins the exact vulnerable `8.23.1`) to the
+  patched **8.23.4** release. This clears two high-severity Dependabot alerts
+  against the worker lockfile: GHSA-w7p6-25gg-jppr (uncaught `TypeError` while
+  parsing WebSocket frames) and GHSA-25qv-j4h4-x525 (event-loop blocking on
+  many tiny buffered chunks). `ws` is a dev-only, build-time dependency of the
+  local Wrangler toolchain; the deployed Worker bundle does not include it, and
+  no runtime code changed.
+- Add `test/relay-worker-dependencies.test.mjs`: it asserts the worker override
+  and lockfile stay on a patched `ws`, and that both lockfiles resolve packages
+  only from the public npm registry.
+
 ### Changed
 
 - CI: upgrade `actions/checkout` from v4 to v7 and `actions/setup-node` from v4
   to v7 (Dependabot PRs #1 and #2). The macOS test job and the Linux Worker
   bundle check both pass on the combined upgrade. No runtime code or package
   contents changed.
+- Test suite is now 151 tests.
 
 ## [1.0.1] - 2026-12-30
 
