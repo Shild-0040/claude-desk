@@ -322,9 +322,12 @@ are about to say, use the local address on the Mac.
 
 Calls only start when the selected session is writable and idle, and when both
 engines report ready. A recording that fails to upload is kept for a retry of
-that one sentence, using the same id so it is never recorded twice. Claude's
-replies stay in the conversation's transcript as usual; the inbox is the
-durable spoken log with playback, not a replacement for it.
+that one sentence, using the same id so it is never recorded twice. If a
+transcribed sentence cannot be delivered, it is already in the inbox and can be
+retried from the call screen; each sentence becomes one normal message, not a
+live audio stream, so a long remark should be split into natural sentences.
+Claude's replies stay in the conversation's transcript as usual; the inbox is
+the durable spoken log with playback, not a replacement for it.
 
 ## Claude Code already has Remote Control
 
@@ -400,7 +403,9 @@ update can break it until it is adapted.
   working. A normal utterance fits through the relay; increasing the
   microphone byte limit beyond about 512 KiB needs a direct connection or a
   relay with a larger request limit. Calls work with writable Claude Code
-  sessions; DeepSeek sessions keep dictation only.
+  sessions; DeepSeek sessions keep dictation only. A call sends one message
+  per utterance, not a real-time audio stream, so keep a long thought in
+  natural sentences.
 - **No service guarantee.** The relay is sized for one person. Cloudflare's
   plan limits and terms can change; read them before you depend on it.
 
