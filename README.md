@@ -220,6 +220,23 @@ opens the inbox and shows how many thoughts you have saved.
   filter to your own words or send a saved idea into the selected session
   later. The current list can be exported as Markdown.
 
+The phone screens below come from a demo instance with made-up data; the
+microphone was fed synthesized speech, so the words in the screenshots are
+what the real local engine recognised.
+
+<table>
+  <tr>
+    <th width="33%"><img src="docs/images/phone-dictation.png" alt="Phone composer showing a Chinese sentence transcribed locally into the draft by voice dictation"></th>
+    <th width="33%"><img src="docs/images/phone-call.png" alt="Hands-free call screen: the words you spoke and Claude's reply, with an interrupt button and a hang-up button"></th>
+    <th width="33%"><img src="docs/images/phone-inbox.png" alt="The idea inbox on a phone: a spoken thought from the call with its original recording player, next to a typed note"></th>
+  </tr>
+  <tr>
+    <th align="center">Dictate into the composer</th>
+    <th align="center">Talk, hear the reply, interrupt anytime</th>
+    <th align="center">Every sentence kept with its recording</th>
+  </tr>
+</table>
+
 ### What you need
 
 Everything runs on the Mac that already runs Claude Desk. No audio, text or
