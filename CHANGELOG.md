@@ -6,6 +6,12 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
+A first-run helper, clearer startup errors and a README rewritten for people
+who are new to the project. No change to how running sessions are read or
+steered.
+
 ### Added
 
 - `npm run setup` (`scripts/setup.mjs`): a first-run helper that asks for a
@@ -123,6 +129,7 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Shild-0040/claude-desk/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Shild-0040/claude-desk/releases/tag/v1.0.0
