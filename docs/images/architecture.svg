@@ -55,11 +55,11 @@
   <rect x="1008" y="319" width="84" height="6" rx="3" fill="#8d8073"/>
   <rect x="992" y="337" width="52" height="12" rx="6" fill="#ee7b4d" opacity="0.85"/>
   <rect x="1052" y="337" width="52" height="12" rx="6" fill="#3b332c"/>
-  <rect x="960" y="112" width="110" height="26" rx="13" fill="#2c241d"/>
-  <circle cx="976" cy="125" r="4" fill="#ee7b4d"/>
-  <text x="988" y="130" font-size="13.5" font-weight="700" fill="#f3ede5" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">Claude Code</text>
-  <rect x="1074" y="112" width="56" height="26" rx="13" fill="#1d1814" stroke="#3b332c"/>
-  <text x="1102" y="130" font-size="13.5" font-weight="700" fill="#b9aea2" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">DeepSeek</text>
+  <rect x="958" y="112" width="106" height="26" rx="13" fill="#2c241d"/>
+  <circle cx="972" cy="125" r="4" fill="#ee7b4d"/>
+  <text x="983" y="130" font-size="13" font-weight="700" fill="#f3ede5" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">Claude Code</text>
+  <rect x="1072" y="112" width="60" height="26" rx="13" fill="#1d1814" stroke="#3b332c"/>
+  <text x="1102" y="130" font-size="12.5" font-weight="700" fill="#b9aea2" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">DeepSeek</text>
   <path d="M936 396h220l-14 20a12 12 0 0 1-10 5H960a12 12 0 0 1-10-5z" fill="#2b241e" stroke="#4a4038" stroke-width="1.5"/>
   <text x="1144" y="480" font-size="21" font-weight="700" fill="#f3ede5" text-anchor="end" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">Your Mac</text>
   <text x="1144" y="506" font-size="15" fill="#b9aea2" text-anchor="end" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">Claude Desk server · tmux · terminal windows</text>
