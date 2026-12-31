@@ -59,9 +59,11 @@ for real is described in [relay/README.md](relay/README.md). Do not commit
 | `src/remote.mjs`, `src/present.mjs` | Optional Windows bridge client and unified view models |
 | `src/wire.mjs`, `src/poll-delta.mjs` | Response encoding (zstd/gzip) and incremental poll fingerprints |
 | `src/titles.mjs` | Readable default titles and the private rename overlay |
+| `src/voice.mjs`, `src/voice-setup.mjs` | Optional local voice: whisper.cpp transcription, `say` replies, engine status |
+| `src/voice-inbox.mjs` | Append-only idea inbox journal, original recordings and speech cache |
 | `src/native-bridge.mjs` | Opt-in Unix-socket DeskLink bridge |
 | `src/auth.mjs` | Passcode hashing, HMAC session cookies, login throttle |
-| `public/` | Vanilla-JS mobile-first PWA; no build step |
+| `public/` | Vanilla-JS mobile-first PWA; no build step (`public/assets/voice-logic.js` and `voice-pcm-worklet.js` hold the voice helpers and capture worklet) |
 | `relay/shared/protocol.mjs` | Binary framing shared by Worker and connector |
 | `relay/worker/` | Cloudflare Worker + SQLite-backed Durable Object |
 | `scripts/relay-connector.mjs` | Outbound connector that links the Worker to the local server |

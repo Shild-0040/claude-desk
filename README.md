@@ -157,6 +157,12 @@ browsers, so treat it as a fallback.
   are queued on the computer and sent when the window is free. Withdraw a
   queued message, pause a running task, resume later. A message that is already
   being handled is never replayed after a crash or restart.
+- **Talk instead of typing (optional, local).** Dictate into the composer, or
+  start a hands-free call with the selected Claude Code session: each thing you
+  say is transcribed by whisper.cpp on the Mac and sent as a normal message,
+  Claude's replies are read aloud with macOS `say`, and every sentence is kept
+  in a private idea inbox — including a voice message to a chosen option when
+  Claude asks a question. See [Voice: dictation, calls and the idea inbox](#voice-dictation-calls-and-the-idea-inbox).
 - **Readable names.** Auto-generated CLI codes become folder-and-time titles or
   the first prompt. Rename any window. Names live in a private overlay and
   never touch Claude Code's files. Closing a window asks for confirmation and
@@ -185,6 +191,123 @@ Starting a new window from the phone. The notice about unattended mode is part o
 ![Phone screen showing the new-window dialog with a warning that new windows run without per-item approval](docs/images/phone-new-window.png)
 
 </details>
+
+## Voice: dictation, calls and the idea inbox
+
+Voice is off the typing path on purpose: text still works exactly as before
+if you never install a speech engine. Beside the composer there are two small
+buttons for the microphone and the telephone; they dim and explain what is
+missing until the engines are ready. A **想法** (ideas) button in the top bar
+opens the inbox and shows how many thoughts you have saved.
+
+- **Dictation.** Tap the microphone, speak, tap again. The sentence is
+  transcribed locally and inserted at the cursor in the composer, where you
+  can correct it and send it like typed text. Nothing is sent until you press
+  send, and a dictation is not added to the inbox.
+- **Hands-free call.** Tap the telephone button next to a writable Claude Code
+  session. The call listens until you stop talking, sends the sentence to that
+  session, and reads Claude's new reply aloud. While it speaks you can
+  interrupt and say the next thing. Minimizing leaves a small bar above the
+  composer with the live state; ending or switching conversations ends the
+  call. If Claude asks a multiple-choice question, the choices are read out
+  and your spoken choice (the label or the number) is sent as the answer. The
+  call only uses the conversation's normal message queue and answer button;
+  the browser does not call any model API itself.
+- **Idea inbox.** Every sentence from a call, with its original recording and
+  timestamp, and every reply Claude gave, is written to the Mac as it happens,
+  whether or not Claude is busy or the transcription has a typo. Open **想法**
+  to replay the recording, edit the text, add a typed note, delete an entry,
+  filter to your own words or send a saved idea into the selected session
+  later. The current list can be exported as Markdown.
+
+### What you need
+
+Everything runs on the Mac that already runs Claude Desk. No audio, text or
+model is sent to a speech service.
+
+```bash
+brew install whisper-cpp ffmpeg            # whisper-cli and ffmpeg
+mkdir -p ~/Library/Caches/claude-desk/models
+curl -L -o ~/Library/Caches/claude-desk/models/ggml-large-v3-turbo-q5_0.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+```
+
+- **Speech to text:** `whisper-cli` from whisper.cpp plus a ggml model. The
+  first choice is `ggml-large-v3-turbo-q5_0.bin` (about 570 MB); any `.bin`
+  model in the search folders is accepted. `ffmpeg` converts the browser's
+  audio to 16 kHz mono WAV.
+- **Text to speech:** macOS `say`. The default voice is `Tingting` (Mandarin);
+  synthesized replies are cached as WAV files. Only the opening of a long
+  reply is read out, with a spoken note that you should read the rest on
+  screen. Fenced code is replaced by a short sentence saying there is code to
+  look at; links, tables and Markdown marks are cleaned up for listening. The
+  full reply stays on screen and in the transcript.
+
+The status line in the inbox and the tooltips on the two buttons tell you
+which engine is missing. Until both are ready the voice buttons are dimmed and
+explain why; nothing else in Claude Desk changes.
+
+### Using it from your phone
+
+Open Claude Desk over **HTTPS** (the Worker address) or on `localhost`.
+Browsers only allow microphone access in a secure context, and the first use
+asks for microphone permission. In Claude Desk the page sends
+`Permissions-Policy: microphone=(self)` (camera and location stay off) and the
+Content-Security-Policy allows audio only from this origin and short
+`blob:` clips for playback. On iPhone, check whether the silent switch or
+another audio device is taking the sound; the call screen has a retry button
+for when playback is blocked.
+
+### Limits and choices
+
+Defaults are deliberately small for a phone connection and can be changed in
+`config/voice.json` (optional; create it by hand) or with environment
+variables:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| utterance length | 12 s | recording stops and is sent at the limit |
+| `maxAudioSeconds` | 15 | longest accepted upload |
+| `maxAudioBytes` | 384 KiB | about 12 s of 16 kHz mono 16-bit WAV; fits the relay's 512 KiB request limit |
+| `maxSpeakChars` | 600 | spoken characters before the "read on screen" note |
+| `language` | `zh` | whisper language code |
+| `threads` | 4 | whisper.cpp threads |
+| `ttsVoice` / `ttsRate` | `Tingting` / 200 | any voice shown by `say -v '?'` |
+| `enabled` | `true` | `false` turns the voice routes off |
+
+Environment overrides: `CD_VOICE_DISABLED=1`, `CD_WHISPER_BIN`,
+`CD_FFMPEG_BIN`, `CD_VOICE_MODEL` (file), `CD_VOICE_MODEL_DIR` (folder),
+`CD_VOICE_TTS`, `CD_SAY_BIN`, `CD_VOICE_DIR` (where recordings live; default
+`data/voice`). All keys in `config/voice.json` are optional; this example
+spells out the defaults:
+
+```json
+{
+  "ttsVoice": "Tingting",
+  "ttsRate": 200,
+  "maxSpeakChars": 600,
+  "language": "zh",
+  "maxAudioSeconds": 15,
+  "maxAudioBytes": 393216
+}
+```
+
+Recordings, transcripts, the inbox journal and the speech cache are stored in
+`data/voice/` on the Mac. They are served only through the signed-in API, with
+`Cache-Control: private, no-store`, and deleting an entry removes its audio
+file. They are listed in the Data and privacy section below.
+
+**One honest limitation.** A recording captured in the browser is uploaded to
+the local server for transcription. Over the Worker relay those bytes travel
+through Cloudflare like every other request; they are not sent anywhere else,
+and the engine never uploads anything by itself. If that matters for what you
+are about to say, use the local address on the Mac.
+
+Calls only start when the selected session is writable and idle, and when both
+engines report ready. A recording that fails to upload is kept for a retry of
+that one sentence, using the same id so it is never recorded twice. Claude's
+replies stay in the conversation's transcript as usual; the inbox is the
+durable spoken log with playback, not a replacement for it.
 
 ## Claude Code already has Remote Control
 
@@ -223,6 +346,13 @@ update can break it until it is adapted.
   window names and queued messages live in the `data/` directory on your
   machine. Claude Desk has no cloud backend of its own: it sends them only to
   a browser that has signed in.
+- **Voice is local.** Speech recognition runs in whisper.cpp on this Mac and
+  spoken replies come from macOS `say`. Recordings, transcripts and the speech
+  cache live under `data/voice/`. They are not sent to a speech provider; the
+  only copy that leaves the Mac is the one your own signed-in browser uploads
+  to the server, and that request passes through Cloudflare when you use the
+  relay. The microphone is allowed for this origin only; camera and location
+  stay disabled.
 - **The relay is a pipe.** It forwards traffic in memory and stores no prompts
   or responses. Cloudflare still carries the bytes and terminates TLS, as with
   any reverse proxy. If that is not acceptable for some work, do not send that
@@ -248,6 +378,12 @@ update can break it until it is adapted.
 - **Large content is slower.** Big transcripts and images can take a few
   seconds through the relay. Responses above 48 MiB and requests above 512 KiB
   are rejected by design.
+- **Voice needs two local tools and a microphone.** Without `whisper-cli`, a
+  ggml model and `ffmpeg`, dictation and calls stay disabled and typing keeps
+  working. A normal utterance fits through the relay; increasing the
+  microphone byte limit beyond about 512 KiB needs a direct connection or a
+  relay with a larger request limit. Calls work with writable Claude Code
+  sessions; DeepSeek sessions keep dictation only.
 - **No service guarantee.** The relay is sized for one person. Cloudflare's
   plan limits and terms can change; read them before you depend on it.
 
@@ -256,6 +392,14 @@ update can break it until it is adapted.
 **Do my sessions have to be moved or restarted?**
 No. Claude Desk reads what Claude Code already writes and types into the
 windows that already exist. Nothing is forked, migrated or re-hosted.
+
+**Does voice send my recordings to a cloud service?**
+No. whisper.cpp and `say` run on the Mac. What you say during a call is
+uploaded to your own Claude Desk server as a WAV file for that local
+recognition; like any other request from your phone it crosses the relay when
+you are away from home. The text is never sent to a third-party speech API.
+The words you say still become ordinary messages to Claude, so the model you
+chose receives them exactly as it receives typed text.
 
 **Can I use it with API keys or a custom gateway?**
 Yes. Claude Desk does not talk to Claude at all. Whatever setup Claude Code
@@ -338,6 +482,9 @@ npx wrangler deploy --dry-run --outdir dist      # bundles the Worker locally, n
 
 Tests use isolated temporary directories and fake bridges. They do not read
 your real `~/.claude`, need Cloudflare credentials or touch a running instance.
+The voice tests use fake recognisers and a local `say` stand-in, so the suite
+passes on machines without Homebrew speech tools; a browser smoke run against
+real whisper.cpp and `say` is described in the changelog for the voice release.
 CI runs the suite on macOS with Node 24 and validates the Worker bundle on
 Linux. The project layout, coding style and test conventions are in
 [CONTRIBUTING.md](CONTRIBUTING.md).

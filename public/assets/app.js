@@ -4,6 +4,7 @@
 
   // Pure helpers (persistence, recall targeting, attention transitions) live in desk-logic.js so they can be unit-tested.
   const L = window.CadDeskLogic;
+  const VC = window.CadVoiceLogic;
 
   // ───────────────────────────── helpers ─────────────────────────────
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -708,6 +709,11 @@
   async function openConversation(key, { push = true, initial = false } = {}) {
     if (!key) return;
     if (!initial && key === state.selectedKey && state.conv && !state.loading) { if (isMobile()) closeSidebarMobile(); return; }
+    // Voice follows the conversation it was started in; leaving ends the call and any dictation so nothing is sent to the wrong window.
+    if (key !== state.selectedKey) {
+      if (voice.dict.active || voice.dict.starting) stopDictation({ silent: true });
+      if (voice.call) endVoiceCall({ reason: 'switched' });
+    }
     clearTimeout(poll.timer); clearTimeout(poll.finalTimer); clearTimeout(poll.promptTimer); poll.promptTimer = null;
     const seq = ++state.requestSeq;
     state.selectedKey = key; state.conv = null; state.version = null; state.pendingConv = null; state.fullIndexes = new Set(); state.loading = true; state.outbox = null;
@@ -965,6 +971,7 @@
     state.prompt = next; state.promptKey = key;
     if (changed) state.promptNotice = null;
     state.conv.prompt = next;
+    if (next && voice.dict.active) stopDictation();
     if (changed) {
       el.convHeader.innerHTML = headerHtml(state.conv);
       if (state.overview) {
@@ -1010,10 +1017,10 @@
   }
   async function answerPromptAction(action, index = null) {
     const conv = state.conv, key = state.selectedKey, p = state.prompt;
-    if (!conv || !p || state.promptKey !== key || !promptPollable(conv) || state.promptBusy) return;
-    if (!['select', 'toggle', 'submit', 'cancel'].includes(action)) return;
-    if ((action === 'select' || action === 'toggle') && !p.options.some(o => Number(o.index) === Number(index))) return;
-    if (action === 'submit' && !(p.multiSelect && p.submit)) return;
+    if (!conv || !p || state.promptKey !== key || !promptPollable(conv) || state.promptBusy) return { ok: false, code: 'not_ready', message: '这道题现在已经不能在这里作答了。' };
+    if (!['select', 'toggle', 'submit', 'cancel'].includes(action)) return { ok: false, code: 'bad_action', message: '这一步没有被接受。' };
+    if ((action === 'select' || action === 'toggle') && !p.options.some(o => Number(o.index) === Number(index))) return { ok: false, code: 'bad_option', message: promptErrorCopy('bad_option') };
+    if (action === 'submit' && !(p.multiSelect && p.submit)) return { ok: false, code: 'bad_action', message: '这一步没有被接受。' };
     state.promptBusy = true; state.promptNotice = null; renderAskPanel(); syncDockHeight();
     const endpoint = conv.source === 'mac'
       ? `/api/conversation/mac/${enc(conv.id)}/answer`
@@ -1025,15 +1032,15 @@
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
         body: JSON.stringify({ action, index: index == null ? null : Number(index), fingerprint: p.fingerprint }),
       });
-      if (res.status === 401) { window.location.reload(); return; }
+      if (res.status === 401) { window.location.reload(); return { ok: false, code: 'unauthorized' }; }
       try { data = await res.json(); } catch (_) {}
     } catch (_) {
       if (key === state.selectedKey && state.conv) {
         state.promptBusy = false; state.promptNotice = '网络中断，选择可能没有送达。请看一眼窗口状态再决定是否重试。'; renderAskPanel(); syncDockHeight(); ensurePromptPoll(900);
       }
-      return;
+      return { ok: false, code: 'network', message: '网络中断，选择可能没有送达。请看一眼窗口状态再决定是否重试。' };
     }
-    if (key !== state.selectedKey || !state.conv) return;
+    if (key !== state.selectedKey || !state.conv) return { ok: false, code: 'switched' };
     state.promptBusy = false;
     if (res.ok && data && data.ok) {
       state.promptNotice = null;
@@ -1041,7 +1048,7 @@
       applyPrompt(key, data.prompt || null);
       schedulePoll(450);
       ensurePromptPoll(420);
-      return;
+      return { ok: true, prompt: data.prompt || null };
     }
     const code = (data && data.error) || ('http_' + (res ? res.status : 'network'));
     const msg = promptErrorCopy(code);
@@ -1052,15 +1059,17 @@
         if (state.prompt) { state.promptNotice = msg; renderAskPanel(); syncDockHeight(); } else toast(msg, false);
       }
       ensurePromptPoll(500);
-      return;
+      return { ok: false, code, message: msg };
     }
     state.promptNotice = msg; renderAskPanel(); syncDockHeight();
     if (code === 'prompt_unknown_cursor' || code === 'window_write_failed') ensurePromptPoll(500);
+    return { ok: false, code, message: msg };
   }
   // Called whenever the visible conversation changes; polling never overwrites a draft.
   function syncComposer() {
     const show = canWrite(state.conv) && !el.reader.hidden;
     el.composerDock.hidden = !show;
+    syncVoiceButtons();
     if (!show) { renderAskPanel(); syncDockHeight(); return; }
     const draft = state.drafts.get(state.selectedKey) || '';
     if (el.composerInput.value !== draft) el.composerInput.value = draft;
@@ -1848,7 +1857,7 @@
   }
 
   function syncModalOpen() {
-    const anyOpen = ['newWindowModal', 'renameModal', 'closeModal', 'rowMenuModal'].some(id => el[id] && !el[id].hidden);
+    const anyOpen = ['newWindowModal', 'renameModal', 'closeModal', 'rowMenuModal', 'inboxModal', 'callLayer'].some(id => el[id] && !el[id].hidden);
     document.body.classList.toggle('modal-open', anyOpen);
   }
   function visibleControl(node) {
@@ -2364,6 +2373,7 @@
     state.attention.permission = notifyPermission();
     setupServiceWorker();
     bindEvents();
+    initVoice();
     updateThemeUI();
     if (typeof ResizeObserver !== 'undefined') { try { new ResizeObserver(syncDockHeight).observe(el.composerDock); } catch (_) {} }
     try { if (localStorage.getItem('cad.side.collapsed') === '1') setCollapsed(true, false); } catch (_) {}
@@ -2376,12 +2386,1604 @@
     setInterval(() => { if (state.overview && !state.overviewBusy && !state.overviewRetryTimer) refreshOverview(); }, 5000);
   }
 
+
+  // ───────────────────────────── voice: dictation, hands-free calls, idea inbox ─────────────────────────────
+  // Everything here talks only to this Claude Desk server. Recordings are transcribed by the
+  // Mac's local whisper.cpp, replies are read by macOS `say`, and every captured thought is
+  // kept in the private inbox journal. Nothing is sent to any third-party speech service.
+  const voice = {
+    status: null, statusSeq: 0, statusPromise: null, statusError: null,
+    capture: null,
+    dict: { active: false, starting: false, key: null, vad: null, cap: null, pending: 0, startToken: 0, chain: Promise.resolve(), hideTimer: null },
+    call: null,
+    audio: null, audioUrl: null, primeUrl: null,
+    counts: { total: 0, you: 0, claude: 0, note: 0, mine: 0 },
+    countsTimer: null, inboxReloadTimer: null,
+    inbox: {
+      open: false, loading: false, loaded: false, error: null, entries: [], filter: 'mine',
+      editId: null, editText: null, editBusy: false, deleteId: null, deleteBusy: false,
+      noteBusy: false, sendId: null, sentId: null, status: '', statusTone: 'idle', statusTimer: null,
+      returnFocus: null, seq: 0,
+    },
+  };
+  const voiceSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // ── shared status / errors ──
+  function voiceUnavailableText(status, need = 'stt') {
+    if (!status) return '读取本机语音服务状态失败，请确认 Mac 上的 Claude Desk 仍在运行后重试。';
+    if (status.enabled === false) return '语音功能在这台 Mac 上被关闭了。';
+    const sttReason = status.stt && status.stt.reason;
+    const ttsReason = status.tts && status.tts.reason;
+    if (need === 'stt' || need === 'all' || need === 'call') {
+      if (sttReason === 'whisper_missing') return '没有找到 whisper.cpp（whisper-cli）。在 Mac 上运行 brew install whisper-cpp 后再试。';
+      if (sttReason === 'model_missing') return '没有找到本机的语音模型。把 ggml 模型（例如 ggml-large-v3-turbo-q5_0.bin）放进 ~/Library/Caches/claude-desk/models/ 后再试。';
+      if (sttReason === 'ffmpeg_missing') return '没有找到 ffmpeg，没法准备音频。';
+      if (sttReason === 'disabled') return '语音功能在这台 Mac 上被关闭了。';
+      if (sttReason) return '本机语音识别暂时不可用（' + sttReason + '）。';
+    }
+    if (need === 'tts' || need === 'all' || need === 'call') {
+      if (ttsReason === 'tts_unavailable') return '这台 Mac 上没有可用的朗读命令（/usr/bin/say），所以没法把 Claude 的回复读出来。';
+      if (ttsReason === 'tts_voice_missing') return '这台 Mac 上没有找到设定的朗读声音，请检查语音设置。';
+      if (ttsReason === 'disabled') return '语音功能在这台 Mac 上被关闭了。';
+      if (ttsReason) return '本机朗读暂时不可用（' + ttsReason + '）。';
+    }
+    return '这台 Mac 上的语音引擎现在不可用。';
+  }
+
+  function voiceErrorCopy(code) {
+    switch (code) {
+      case 'disabled': return '语音功能在这台 Mac 上被关闭了。';
+      case 'whisper_missing': return '没有找到 whisper.cpp（whisper-cli），请先在 Mac 上安装它。';
+      case 'model_missing': return '没有找到本机语音模型，请先把 ggml 模型放进 ~/Library/Caches/claude-desk/models/。';
+      case 'ffmpeg_missing': return '没有找到 ffmpeg，没法准备这段音频。';
+      case 'audio_too_large': case 'body_too_large': return '这段录音太长了，超出了单次转写的上限。';
+      case 'audio_decode_failed': return '这段录音浏览器没能录成可识别的音频，请再说一次。';
+      case 'transcribe_failed': return '本机 whisper 没能把这段录音转成文字，请再说一次。';
+      case 'voice_timeout': return '本机语音处理超时了，请再试一次。';
+      case 'service_stopping': return 'Claude Desk 正在重启，请稍后再试。';
+      case 'empty_audio': return '没有录到声音，请再说一次。';
+      case 'unsupported_audio_type': case 'audio_required': return '这种录音格式这台服务暂时不接受。';
+      case 'voice_header_required': return '请求没有带上语音标识，请刷新页面后再试。';
+      case 'tts_unavailable': return '这台 Mac 上没有可用的朗读命令（say）。';
+      case 'tts_failed': return 'Mac 没能合成朗读语音，请稍后再试。';
+      case 'tts_voice_missing': return '设定的朗读声音在这台 Mac 上不存在。';
+      case 'nothing_to_speak': return '这条回复里没有可以朗读的文字。';
+      case 'text_required': return '没有可以朗读的内容。';
+      case 'not_found': return '这条记录已经不在了，可能已被删除。';
+      case 'empty_text': return '想法内容不能为空。';
+      case 'bad_speaker': case 'bad_id': return '这条记录的参数不对，没有保存。';
+      case 'send_header_required': case 'json_required': return '请求被服务端拒绝了，请刷新页面后再试。';
+      default: return '本机语音服务没有完成这次请求，请稍后再试。';
+    }
+  }
+
+  function voiceMicErrorCopy(err) {
+    const name = err && err.name ? String(err.name) : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      return '没有拿到麦克风权限。请在浏览器地址栏的网站设置里允许「麦克风」后重试；iPhone 还可以在「设置 → Safari 浏览器 → 麦克风」里允许。';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') return '没有找到可用的麦克风。请确认手机或电脑上接着麦克风。';
+    if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return '麦克风正被其他应用占用，或者暂时读不到声音，请关掉占用它的应用后再试。';
+    return '打不开麦克风，请稍后再试。';
+  }
+
+  function voiceUiError(message, retry) {
+    const err = new Error(message);
+    err.userMessage = message;
+    if (retry) err.retry = retry;
+    return err;
+  }
+
+  // ── server status + badge counts ──
+  function applyVoiceCounts(raw) {
+    const c = raw && typeof raw === 'object' ? raw : {};
+    const you = Math.max(0, Number(c.you) || 0);
+    const claude = Math.max(0, Number(c.claude) || 0);
+    const note = Math.max(0, Number(c.note) || 0);
+    const total = Number.isFinite(Number(c.total)) ? Math.max(0, Number(c.total)) : Number.isFinite(Number(c.count)) ? Math.max(0, Number(c.count)) : you + claude + note;
+    const mine = Number.isFinite(Number(c.mine)) ? Math.max(0, Number(c.mine)) : you + note;
+    voice.counts = { total, you, claude, note, mine };
+    paintVoiceBadge();
+  }
+
+  function bumpVoiceCounts(speaker, delta = 1) {
+    const c = { ...voice.counts };
+    if (speaker === 'claude') c.claude = Math.max(0, c.claude + delta);
+    else if (speaker === 'note') c.note = Math.max(0, c.note + delta);
+    else c.you = Math.max(0, c.you + delta);
+    c.total = Math.max(0, c.you + c.claude + c.note);
+    c.mine = Math.max(0, c.you + c.note);
+    if (c.total === 0) c.mine = 0;
+    voice.counts = c;
+    paintVoiceBadge();
+  }
+
+  function paintVoiceBadge() {
+    const node = el.inboxCount; if (!node) return;
+    const n = Math.max(0, Number(voice.counts.mine) || 0);
+    if (n > 0) { node.hidden = false; node.textContent = n > 99 ? '99+' : String(n); }
+    else { node.hidden = true; node.textContent = '0'; }
+  }
+
+  function scheduleVoiceCountsRefresh() {
+    clearTimeout(voice.countsTimer);
+    voice.countsTimer = setTimeout(() => { refreshVoiceCounts(); }, 350);
+  }
+
+  async function refreshVoiceCounts() {
+    const st = await loadVoiceStatus({ force: true });
+    if (st && st.inbox) applyVoiceCounts(st.inbox);
+  }
+
+  async function loadVoiceStatus({ force = false } = {}) {
+    if (!force && voice.status) return voice.status;
+    if (!force && voice.statusPromise) return voice.statusPromise;
+    const seq = ++voice.statusSeq;
+    let run;
+    run = (async () => {
+      try {
+        const res = await fetch('/api/voice/status', { cache: 'no-store', headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (res.status === 401) { window.location.reload(); return null; }
+        let data = null; try { data = await res.json(); } catch (_) {}
+        if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('http_' + res.status));
+        if (seq !== voice.statusSeq) return voice.status || null;
+        voice.status = data; voice.statusError = null;
+        if (data.inbox) applyVoiceCounts(data.inbox);
+        applyVoiceAvailability();
+        return data;
+      } catch (e) {
+        if (seq === voice.statusSeq) { voice.statusError = String((e && e.message) || e); applyVoiceAvailability(); }
+        return force ? null : (voice.status || null);
+      } finally {
+        if (voice.statusPromise === run) voice.statusPromise = null;
+      }
+    })();
+    voice.statusPromise = run;
+    return run;
+  }
+
+  function voiceSttOn() { const st = voice.status; return !!(st && st.enabled !== false && st.stt && st.stt.available); }
+  function voiceReady() { const st = voice.status; return !!(st && st.ready); }
+
+  function applyVoiceAvailability() {
+    syncVoiceButtons();
+  }
+
+  function syncVoiceButtons() {
+    const d = voice.dict, c = voice.call, st = voice.status;
+    if (el.voiceMicBtn) {
+      const on = !!d.active;
+      el.voiceMicBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      el.voiceMicBtn.classList.toggle('is-busy', !!d.starting);
+      el.voiceMicBtn.classList.toggle('is-off', !!st && !voiceSttOn());
+      el.voiceMicBtn.title = d.starting ? '正在打开麦克风…'
+        : on ? '正在听写：再点一下结束，并把这句转成文字'
+        : (st && !voiceSttOn()) ? '语音输入暂不可用：' + voiceUnavailableText(st, 'stt')
+        : '语音输入：点一下开始说，再点一下结束；转成的文字会填进输入框';
+    }
+    if (el.voiceCallBtn) {
+      const can = canCall(state.conv);
+      el.voiceCallBtn.classList.toggle('is-on', !!c);
+      el.voiceCallBtn.classList.toggle('is-off', !c && !!st && !voiceReady());
+      el.voiceCallBtn.setAttribute('aria-pressed', c ? 'true' : 'false');
+      el.voiceCallBtn.title = c ? '正在通话：点这里回到通话面板'
+        : !can ? '实时通话支持可写的 Claude Code 会话；DeepSeek 会话可以用旁边的语音输入'
+        : (st && !voiceReady()) ? '通话暂不可用：' + voiceUnavailableText(st, 'call')
+        : '和 Claude 实时通话：免提交谈，它回答时会读给你听，每句话都记进想法收件箱';
+    }
+  }
+
+  // ── microphone capture pipeline (shared by dictation and calls) ──
+  async function openVoiceCapture(mode, key) {
+    if (!VC) throw voiceUiError('语音组件没有加载，请刷新页面后再试。');
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw voiceUiError('这个页面不能使用麦克风：浏览器只允许 HTTPS 或 localhost 页面开启麦克风。请用 HTTPS 地址打开 Claude Desk。');
+    }
+    let stream;
+    let gumPromise;
+    let gumTimer = null;
+    try { gumPromise = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: false }); }
+    catch (e) { throw voiceUiError(voiceMicErrorCopy(e)); }
+    try {
+      stream = await Promise.race([
+        gumPromise,
+        new Promise((_, reject) => { gumTimer = setTimeout(() => reject(Object.assign(new Error('microphone_timeout'), { voiceTimeout: true })), 25000); }),
+      ]);
+    } catch (e) {
+      // If the browser answers after we gave up, release the microphone right away.
+      Promise.resolve(gumPromise).then((late) => { try { late.getTracks().forEach((t) => t.stop()); } catch (_) {} }, () => {});
+      if (e && e.voiceTimeout) throw voiceUiError('浏览器迟迟没有回应麦克风请求。请检查地址栏里的麦克风权限，或者再点一次重试。');
+      throw voiceUiError(voiceMicErrorCopy(e));
+    } finally { clearTimeout(gumTimer); }
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) { try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {} throw voiceUiError('这个浏览器不支持实时音频处理，请换用新版 Safari、Chrome 或 Edge。'); }
+    let ctx;
+    try { ctx = new Ctx({ latencyHint: 'interactive' }); } catch (_) { try { ctx = new Ctx(); } catch (e) { try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {} throw voiceUiError('启动音频处理失败，请刷新页面后再试。'); } }
+    try { if (ctx.state === 'suspended') await Promise.race([Promise.resolve(ctx.resume()).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]); } catch (_) {}
+    let source, sink;
+    try {
+      source = ctx.createMediaStreamSource(stream);
+      sink = ctx.createGain(); sink.gain.value = 0;
+    } catch (e) {
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      try { const p = ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+      throw voiceUiError('启动音频处理失败，请刷新页面后再试。');
+    }
+    const cap = { mode, key, stream, ctx, source, sink, node: null, resampler: VC.createResampler(ctx.sampleRate, 16000), closed: false, legacy: false, frames: 0, noAudioTimer: null, onNoAudio: null };
+    let node = null;
+    try {
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        await Promise.race([ctx.audioWorklet.addModule('/assets/voice-pcm-worklet.js'), new Promise((_, reject) => setTimeout(() => reject(new Error('worklet_timeout')), 4000))]);
+        node = new AudioWorkletNode(ctx, 'cad-voice-pcm', { numberOfInputs: 1, numberOfOutputs: 1 });
+        node.port.onmessage = (ev) => handleVoiceCaptureFrame(cap, ev.data);
+        source.connect(node); node.connect(sink); sink.connect(ctx.destination);
+      } else {
+        throw new Error('no_audio_worklet');
+      }
+    } catch (workletErr) {
+      try {
+        if (node) { try { if (node.port) node.port.onmessage = null; node.disconnect(); } catch (_) {} node = null; }
+        node = ctx.createScriptProcessor(2048, 1, 1);
+        cap.legacy = true;
+        node.onaudioprocess = (ev) => { const d = ev.inputBuffer.getChannelData(0); handleVoiceCaptureFrame(cap, new Float32Array(d)); };
+        source.connect(node); node.connect(sink); sink.connect(ctx.destination);
+      } catch (e) {
+        closeVoiceCapture(cap);
+        throw voiceUiError('无法启动麦克风的音频处理，请刷新页面或换一个浏览器再试。');
+      }
+    }
+    cap.node = node;
+    // A stream can open yet deliver no audio at all (frozen audio service, muted device, broken Bluetooth route). Do not sit on "listening" forever.
+    cap.noAudioTimer = setTimeout(() => {
+      cap.noAudioTimer = null;
+      if (cap.closed || cap.frames > 0) return;
+      if (typeof cap.onNoAudio === 'function') cap.onNoAudio();
+    }, 5000);
+    return cap;
+  }
+
+  function closeVoiceCapture(cap) {
+    if (!cap || cap.closed) return;
+    cap.closed = true;
+    if (cap.noAudioTimer) { clearTimeout(cap.noAudioTimer); cap.noAudioTimer = null; }
+    cap.onNoAudio = null;
+    try { if (cap.node) { if (cap.node.port) cap.node.port.onmessage = null; cap.node.onaudioprocess = null; cap.node.disconnect(); } } catch (_) {}
+    try { cap.source.disconnect(); } catch (_) {}
+    try { cap.sink.disconnect(); } catch (_) {}
+    try { cap.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
+    try { const p = cap.ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    if (voice.capture === cap) voice.capture = null;
+  }
+
+  function handleVoiceCaptureFrame(cap, frame) {
+    if (!cap || cap.closed || voice.capture !== cap || !VC || !frame) return;
+    cap.frames++;
+    let pcm;
+    try { pcm = cap.resampler.process(frame instanceof Float32Array ? frame : new Float32Array(frame)); } catch (_) { return; }
+    if (!pcm || !pcm.length) return;
+    if (cap.mode === 'dictation') handleDictationFrame(cap, pcm);
+    else if (cap.mode === 'call') handleCallFrame(cap, pcm);
+  }
+
+  // ── dictation into the composer ──
+  function setDictationStatus(text, tone = 'idle') {
+    const node = el.dictationStatus; if (!node) return;
+    if (!text) { node.hidden = true; node.textContent = ''; node.dataset.tone = ''; }
+    else { node.hidden = false; node.textContent = text; node.dataset.tone = tone; }
+    if (el.composerFoot) el.composerFoot.classList.toggle('is-dictating', !node.hidden);
+    syncDockHeight();
+  }
+
+  async function startDictation() {
+    const d = voice.dict;
+    if (d.active || d.starting) return;
+    if (!VC) { toast('语音组件没有加载，请刷新页面后再试', false); return; }
+    if (!canWrite(state.conv) || el.composerDock.hidden) { toast('先在左侧打开一个可以发送指令的会话，再用语音输入', false); return; }
+    if (state.prompt && state.prompt.kind === 'ask') { toast('请先回答上面的选择题，再用语音输入', false); return; }
+    clearTimeout(d.hideTimer); d.hideTimer = null;
+    const status = await loadVoiceStatus();
+    if (!status || !status.stt || !status.stt.available) { toast('语音输入现在用不了：' + voiceUnavailableText(status, 'stt'), false); return; }
+    if (d.active || d.starting) return;
+    const key = state.selectedKey, token = ++d.startToken;
+    d.starting = true; setDictationStatus('正在打开麦克风…', 'working'); syncVoiceButtons();
+    let cap;
+    try { cap = await openVoiceCapture('dictation', key); }
+    catch (e) {
+      if (d.startToken === token) { d.starting = false; syncVoiceButtons(); setDictationStatus(''); }
+      toast('打不开麦克风：' + ((e && e.userMessage) || '请稍后再试'), false);
+      return;
+    }
+    if (d.startToken !== token || state.selectedKey !== key) { closeVoiceCapture(cap); d.starting = false; syncVoiceButtons(); setDictationStatus(''); return; }
+    d.starting = false; d.active = true; d.key = key; d.cap = cap;
+    d.vad = VC.createVad({ endSilenceMs: 950, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
+    voice.capture = cap;
+    cap.onNoAudio = () => {
+      if (!d.active || d.cap !== cap) return;
+      stopDictation({ silent: true });
+      toast('麦克风打开了，但一直没有收到声音。请检查麦克风有没有被静音，或换一个输入设备后再试', false);
+    };
+    if (el.composer) el.composer.classList.add('is-dictating');
+    syncVoiceButtons(); syncDockHeight();
+    setDictationStatus('正在听写…说完停顿一下会自动转成文字', 'recording');
+  }
+
+  function stopDictation({ silent = false } = {}) {
+    const d = voice.dict;
+    if (!d.active && !d.starting) return;
+    clearTimeout(d.hideTimer); d.hideTimer = null;
+    if (d.starting) { d.startToken++; d.starting = false; syncVoiceButtons(); if (!d.active) setDictationStatus(''); return; }
+    if (!d.active) return;
+    const key = d.key, cap = d.cap, vad = d.vad;
+    d.active = false; d.key = null; d.vad = null; d.cap = null;
+    if (el.composer) el.composer.classList.remove('is-dictating');
+    if (vad) {
+      try { const ev = vad.flush(); if (ev && ev.type === 'end') queueDictationUtterance(key, ev.samples, ev.durationMs); } catch (_) {}
+    }
+    if (cap) closeVoiceCapture(cap);
+    syncVoiceButtons(); syncDockHeight();
+    if (d.pending > 0) setDictationStatus('正在把最后的话转成文字…', 'working');
+    else if (!silent) {
+      setDictationStatus('听写已结束', 'ok');
+      d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 1800);
+    } else setDictationStatus('');
+  }
+
+  function handleDictationFrame(cap, pcm) {
+    const d = voice.dict;
+    if (!d.active || !d.vad || d.cap !== cap) return;
+    let events;
+    try { events = d.vad.process(pcm); } catch (_) { return; }
+    for (const ev of events) {
+      if (!d.active || d.cap !== cap) break;
+      if (ev.type === 'start') setDictationStatus('正在听你说…', 'recording');
+      else if (ev.type === 'end') queueDictationUtterance(cap.key, ev.samples, ev.durationMs);
+    }
+  }
+
+  function queueDictationUtterance(key, samples, durationMs) {
+    const d = voice.dict;
+    if (!VC || !samples || !samples.length) return;
+    let wav;
+    try { wav = VC.encodeWav(VC.floatToPcm16(samples), 16000); } catch (_) { return; }
+    d.pending++;
+    setDictationStatus(d.active ? '正在转写刚才那句…' : '正在把最后的话转成文字…', 'working');
+    const run = async () => {
+      let outcome = null, failure = null;
+      try { outcome = await uploadDictationWav(wav); } catch (e) { failure = e; }
+      d.pending = Math.max(0, d.pending - 1);
+      if (failure) {
+        const msg = (failure && failure.userMessage) || voiceErrorCopy(failure && failure.code);
+        if (d.active) setDictationStatus('这句没转成：' + msg + ' 可以再说一次', 'error');
+        else { toast('听写没有完成：' + msg, false); if (d.pending === 0) setDictationStatus(''); }
+        return;
+      }
+      const text = outcome && typeof outcome.text === 'string' ? outcome.text.trim() : '';
+      if (!text) {
+        if (d.active) setDictationStatus('没听清，请再说一次', 'warn');
+        else if (d.pending === 0) { setDictationStatus('听写已结束，没有识别到新的文字', 'ok'); d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 1800); }
+        return;
+      }
+      appendDictationText(key, text);
+      if (d.active) setDictationStatus(d.pending > 0 ? '正在转写下一句…' : '已转成文字，继续说或点麦克风结束', 'ok');
+      else if (d.pending === 0) {
+        setDictationStatus('听写已结束，文字已填入输入框', 'ok');
+        d.hideTimer = setTimeout(() => { if (!d.active && d.pending === 0) setDictationStatus(''); }, 2200);
+      }
+    };
+    d.chain = d.chain.then(run, run).catch(() => {});
+  }
+
+  async function uploadDictationWav(wav) {
+    let res;
+    try {
+      res = await fetch('/api/voice/transcribe?save=0', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'audio/wav', 'Accept': 'application/json', 'X-Claude-Desk': 'voice' }, body: wav,
+      });
+    } catch (_) { throw voiceUiError('连接中断了，这句没有送去转写'); }
+    if (res.status === 401) { window.location.reload(); throw voiceUiError('登录已失效'); }
+    let data = null; try { data = await res.json(); } catch (_) {}
+    if (!res.ok || !data || !data.ok) {
+      const code = (data && data.error) || ('http_' + res.status);
+      const err = voiceUiError(voiceErrorCopy(code)); err.code = code; throw err;
+    }
+    return data;
+  }
+
+  function appendDictationText(key, text) {
+    if (!text || state.selectedKey !== key || !state.conv || !canWrite(state.conv)) return;
+    const before = el.composerInput.value;
+    const next = VC.joinDictation(before, text);
+    if (next === before) return;
+    el.composerInput.value = next;
+    onComposerInput();
+    try { const end = next.length; el.composerInput.setSelectionRange(end, end); } catch (_) {}
+  }
+
+  // ── hands-free call with the selected Claude Code session ──
+  function canCall(conv) {
+    if (!conv || !canWrite(conv)) return false;
+    if (conv.source === 'mac') return conv.kind !== 'ds';
+    return conv.source === 'win' && conv.kind === 'cc';
+  }
+
+  function voiceHex(byteCount) {
+    const arr = new Uint8Array(byteCount);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(arr);
+    else for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+    return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  function newVoiceEntryId() { return 'v_' + voiceHex(8); }
+
+  function latestVoiceConv() {
+    if (state.pendingConv && state.pendingConv.key === state.selectedKey) return state.pendingConv;
+    return state.conv;
+  }
+  function latestVoiceMessages() { const c = latestVoiceConv(); return c && Array.isArray(c.messages) ? c.messages : []; }
+
+  function makeVoiceCall(conv) {
+    return {
+      id: 'c_' + voiceHex(8), key: state.selectedKey, convId: conv.id, source: conv.source, kind: conv.kind,
+      title: conv.title || '当前会话', phase: 'starting', mode: 'message', awaitingAnswer: false, askingFp: null,
+      turns: [], minimized: false, cap: null, vad: null, startToken: 0, speakToken: 0, pollTimer: null, ticking: false,
+      error: null, pendingUpload: null, pendingSendText: null, pendingAnswer: null, speakJob: null, turn: null,
+      spokenTruncated: false, spokenChars: 0, spokenOriginal: 0, startedAt: Date.now(), ended: false,
+    };
+  }
+
+  function voiceCallVad() {
+    return VC.createVad({ endSilenceMs: 900, preRollMs: 320, minUtteranceMs: 350, maxUtteranceMs: 12000 });
+  }
+
+  function primeVoiceAudio() {
+    try {
+      if (!VC) return;
+      if (!voice.audio) { voice.audio = new Audio(); voice.audio.playsInline = true; voice.audio.setAttribute('playsinline', ''); }
+      const audio = voice.audio;
+      const url = URL.createObjectURL(new Blob([VC.encodeWav(new Int16Array(1600), 16000)], { type: 'audio/wav' }));
+      voice.primeUrl = url;
+      audio.muted = true; audio.src = url;
+      const done = () => {
+        if (voice.primeUrl !== url) return;
+        voice.primeUrl = null;
+        try { audio.pause(); } catch (_) {}
+        audio.muted = false;
+        try { audio.removeAttribute('src'); audio.load(); } catch (_) {}
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      };
+      const p = audio.play();
+      if (p && p.then) p.then(done, done); else setTimeout(done, 250);
+    } catch (_) {}
+  }
+
+  function clearVoiceAudioElement() {
+    if (voice.audio) {
+      voice.audio.onended = null; voice.audio.onerror = null;
+      try { voice.audio.pause(); } catch (_) {}
+      try { voice.audio.removeAttribute('src'); voice.audio.load(); } catch (_) {}
+    }
+    if (voice.audioUrl) { try { URL.revokeObjectURL(voice.audioUrl); } catch (_) {} voice.audioUrl = null; }
+    if (voice.primeUrl) { try { URL.revokeObjectURL(voice.primeUrl); } catch (_) {} voice.primeUrl = null; }
+  }
+
+  function stopVoiceAudio() { clearVoiceAudioElement(); }
+
+  function startVoiceCall() {
+    if (voice.call) { openVoiceCallLayer(); return; }
+    if (!VC) { toast('语音组件没有加载，请刷新页面后再试', false); return; }
+    const conv = state.conv;
+    if (!canCall(conv)) {
+      toast(conv && canWrite(conv) ? '实时通话目前支持 Claude Code 会话；DeepSeek 会话可以用旁边的语音输入' : '先在左侧打开一个可发送的 Claude Code 会话，再开始通话', false);
+      return;
+    }
+    if (state.prompt && state.prompt.kind === 'ask') { toast('Claude 正在等你回答屏幕上的选择题，请先作答或跳过这题，再开始通话', false); return; }
+    if (conv.status === 'busy') { toast('Claude 正在处理上一轮，等它空闲一点再打给它', false); return; }
+    stopDictation({ silent: true });
+    primeVoiceAudio();
+    const c = makeVoiceCall(conv);
+    voice.call = c;
+    el.callLayer.hidden = false; el.callPill.hidden = true; syncModalOpen();
+    renderVoiceCall();
+    c.pollTimer = setInterval(() => { callTick(c).catch(() => {}); }, 650);
+    beginVoiceCallSetup(c).catch(() => {});
+  }
+
+  async function beginVoiceCallSetup(c) {
+    if (voice.call !== c) return;
+    c.phase = 'starting'; c.error = null; c.vad = null; c.detailOverride = '';
+    renderVoiceCall();
+    const token = ++c.startToken;
+    const status = await loadVoiceStatus({ force: true });
+    if (voice.call !== c || c.startToken !== token) return;
+    if (!status || status.enabled === false || !status.stt || !status.stt.available || !status.tts || !status.tts.available) {
+      const message = status ? voiceUnavailableText(status, (!status.stt || !status.stt.available) ? 'stt' : 'tts') : voiceUnavailableText(null, 'call');
+      setVoiceCallError(c, { title: '语音通话现在用不了', message, retry: 'init', retryLabel: '再试一次' });
+      return;
+    }
+    const conv = state.conv;
+    if (state.selectedKey !== c.key || !conv || !canWrite(conv)) {
+      setVoiceCallError(c, { title: '这个会话现在不能发送', message: '原来的会话已经关闭或变成只读。挂断后可以查看已经记下的内容。', retry: null });
+      return;
+    }
+    let cap;
+    try { cap = await openVoiceCapture('call', c.key); }
+    catch (e) {
+      if (voice.call !== c || c.startToken !== token) return;
+      setVoiceCallError(c, { title: '打不开麦克风', message: (e && e.userMessage) || '请稍后再试。', retry: 'init', retryLabel: '重试打开麦克风' });
+      return;
+    }
+    if (voice.call !== c || c.startToken !== token) { closeVoiceCapture(cap); return; }
+    c.cap = cap; voice.capture = cap;
+    cap.onNoAudio = () => {
+      if (voice.call !== c || c.cap !== cap) return;
+      closeVoiceCapture(cap); c.cap = null; if (voice.capture === cap) voice.capture = null;
+      setVoiceCallError(c, { title: '一直没有收到声音', message: '麦克风已经打开了，但音频没有开始。请检查浏览器或系统的麦克风权限，或者换一个输入设备后再试。', retry: 'init', retryLabel: '重试打开麦克风' });
+    };
+    c.mode = 'message'; c.awaitingAnswer = false; c.error = null;
+    startVoiceListening(c);
+  }
+
+  function startVoiceListening(c) {
+    if (voice.call !== c) return;
+    c.phase = 'listening'; c.error = null; c.vad = voiceCallVad();
+    renderVoiceCall();
+  }
+
+  function handleCallFrame(cap, pcm) {
+    const c = voice.call;
+    if (!c || c.cap !== cap || !c.vad) return;
+    if (c.phase !== 'listening' && c.phase !== 'hearing') return;
+    let events;
+    try { events = c.vad.process(pcm); } catch (_) { return; }
+    for (const ev of events) {
+      if (voice.call !== c || (c.phase !== 'listening' && c.phase !== 'hearing')) break;
+      if (ev.type === 'start') { c.phase = 'hearing'; renderVoiceCall(); }
+      else if (ev.type === 'discard') { c.phase = 'listening'; renderVoiceCall(); }
+      else if (ev.type === 'end') { c.vad = null; beginVoiceCallUtterance(c, ev.samples, ev.durationMs); break; }
+    }
+  }
+
+  function beginVoiceCallUtterance(c, samples, durationMs) {
+    if (voice.call !== c) return;
+    let wav;
+    try { wav = VC.encodeWav(VC.floatToPcm16(samples), 16000); } catch (_) { setVoiceCallError(c, { title: '录音没有准备好', message: '刚才的音频没能编码，请再说一次。', retry: 'resume', retryLabel: '继续通话' }); return; }
+    c.pendingUpload = { id: newVoiceEntryId(), wav, durMs: Math.round(Number(durationMs) || samples.length / 16) };
+    c.phase = 'transcribing'; c.spokenTruncated = false;
+    renderVoiceCall();
+    uploadVoiceUtterance(c).catch(() => {});
+  }
+
+  async function uploadVoiceUtterance(c) {
+    const pu = c.pendingUpload;
+    if (!pu || voice.call !== c) return;
+    const params = new URLSearchParams({ id: pu.id, call: c.id, dur: String(pu.durMs), skey: c.key, stitle: c.title });
+    let res;
+    try {
+      res = await fetch('/api/voice/transcribe?' + params.toString(), {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'audio/wav', 'Accept': 'application/json', 'X-Claude-Desk': 'voice' }, body: pu.wav,
+      });
+    } catch (_) {
+      if (voice.call !== c) return;
+      setVoiceCallError(c, { title: '录音没有送到 Mac', message: '网络中断了。刚才那段话还在，可以重试这一句；重试不会重复记录。', retry: 'upload', retryLabel: '重试这一句' });
+      return;
+    }
+    if (res.status === 401) { window.location.reload(); return; }
+    let data = null; try { data = await res.json(); } catch (_) {}
+    if (voice.call !== c) return;
+    if (!res.ok || !data || !data.ok) {
+      const code = (data && data.error) || ('http_' + res.status);
+      setVoiceCallError(c, { title: '这句没转成文字', message: voiceErrorCopy(code) + ' 刚才的录音还在，可以重试这一句。', retry: 'upload', retryLabel: '重试这一句' });
+      return;
+    }
+    c.pendingUpload = null;
+    if (data.saved && data.id) { bumpVoiceCounts(data.speaker || 'you', 1); scheduleVoiceCountsRefresh(); }
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    if (!text || data.noSpeech) { addVoiceCallTurn(c, 'note', '没有听清，请再说一次。'); startVoiceListening(c); return; }
+    addVoiceCallTurn(c, 'you', text, { entryId: data.id || null });
+    if (c.mode === 'answer' && c.awaitingAnswer) { handleSpokenAnswer(c, text); return; }
+    sendCallTranscript(c, text).catch(() => {});
+  }
+
+  function addVoiceCallTurn(c, role, text, extra = {}) {
+    if (!c) return;
+    c.turns.push({ role, text: String(text || ''), at: Date.now(), ...extra });
+    if (c.turns.length > 400) c.turns.splice(0, c.turns.length - 400);
+  }
+
+  function callEndpoint(conv) {
+    if (!conv) return '';
+    if (conv.source === 'mac') return `/api/conversation/mac/${enc(conv.id)}/messages`;
+    if (conv.source === 'win') return `/api/conversation/win/${enc(conv.kind)}/${enc(conv.id)}/messages`;
+    return '';
+  }
+
+  function callSendErrorCopy(code) {
+    switch (code) {
+      case 'queue_full': return '等着发送的指令太多了，Claude 一时接不住。这句话已经记进收件箱。';
+      case 'message_too_long': return '这句话太长了，超过了单次发送的字数上限。它已经记进收件箱。';
+      case 'empty_message': case 'invalid_message': return '这句话是空的，没有发出去。';
+      case 'invalid_characters': return '转写里有终端控制字符，没法送进窗口。它已经记进收件箱。';
+      case 'read_only_session': return '这是只读会话，不能发送。';
+      case 'unmanaged_window': return '这个窗口现在不能从网页写入，只有受管窗口或保持打开的原始终端可以。';
+      case 'window_closed': return '这个窗口已经关闭，这句话没有送到。它已经记进收件箱。';
+      case 'window_busy': return 'Claude 还在忙上一轮，这句话暂时没送进去。它已经记进收件箱，可以稍后重试发送或继续通话。';
+      case 'prompt_waiting': return 'Claude 正在等你回答屏幕上的选择题，这句话没有送进去。它已经记进收件箱，作答后再发。';
+      case 'remote_unavailable': case 'remote_timeout': return '暂时联系不上 Windows 工作站，这句话已经记进收件箱。';
+      case 'remote_auth_expired': return 'Windows 桥的登录已过期，这句话已经记进收件箱。';
+      case 'remote_error': case 'remote_send_rejected': return 'Windows 桥没有接受这句话，它已经记进收件箱。';
+      case 'not_found': return '找不到这个会话了，这句话已经记进收件箱。';
+      case 'cwd_missing': case 'cwd_not_allowed': return '工作目录不存在或还没被信任，打不开窗口。这句话已经记进收件箱。';
+      case 'service_stopping': case 'send_unavailable': return '发送服务暂时不可用，这句话已经记进收件箱。';
+      case 'body_too_large': return '这句话超出了单次发送的大小上限。它已经记进收件箱。';
+      default: return '这句话没有送进会话，它已经记进收件箱，可以稍后重发。';
+    }
+  }
+
+  async function sendCallTranscript(c, text) {
+    if (voice.call !== c) return;
+    c.pendingSendText = text;
+    c.phase = 'sending'; c.error = null;
+    renderVoiceCall();
+    const conv = state.conv;
+    if (state.selectedKey !== c.key || !conv || !canWrite(conv)) {
+      setVoiceCallError(c, { title: '会话已经不能发送', message: '原来的会话被切换、关闭或变成只读。这句话已经记进想法收件箱，挂断后可以在那里找到。', retry: null });
+      return;
+    }
+    const endpoint = callEndpoint(conv);
+    if (!endpoint) { setVoiceCallError(c, { title: '这种会话不能发送', message: '这句话已经记进想法收件箱。', retry: null }); return; }
+    const baseline = latestVoiceMessages().length;
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ message: text }),
+      });
+    } catch (_) {
+      if (voice.call !== c) return;
+      setVoiceCallError(c, { title: '这句话没有送到 Claude', message: '网络中断了。它已经记进想法收件箱，可以重试发送或继续通话。', retry: 'send', retryLabel: '重试发送' });
+      return;
+    }
+    if (res.status === 401) { window.location.reload(); return; }
+    let data = null; try { data = await res.json(); } catch (_) {}
+    if (voice.call !== c) return;
+    if (!res.ok || !data || !data.ok || !data.outbox) {
+      const code = (data && data.error) || ('http_' + res.status);
+      setVoiceCallError(c, { title: '这句话没有送到 Claude', message: callSendErrorCopy(code), retry: code === 'prompt_waiting' ? null : 'send', retryLabel: '重试发送' });
+      return;
+    }
+    c.pendingSendText = null;
+    const acceptedId = typeof data.outbox.enqueuedId === 'string' && data.outbox.enqueuedId ? data.outbox.enqueuedId : (typeof data.outbox.id === 'string' ? data.outbox.id : null);
+    c.turn = { baseline, text, jobId: acceptedId, startedAt: Date.now(), terminalAt: null, handled: new Set(), replySpoken: false };
+    if (state.selectedKey === c.key) updateOutbox(c.key, data.outbox);
+    c.phase = 'waiting'; renderVoiceCall();
+    setTimeout(() => { callTick(c).catch(() => {}); }, 60);
+  }
+
+  function voicePromptSpeech(p, replyText) {
+    const all = Array.isArray(p.options) ? p.options.filter((o) => o && typeof o === 'object') : [];
+    const opts = all.filter((o) => !o.other);
+    const lines = [];
+    if (replyText) lines.push(replyText);
+    const ask = String(p.question || '需要你做一个选择').trim();
+    lines.push(`Claude 想问你：${ask}${/[。？！?!…：:；;.”」』）)]$/.test(ask) ? '' : '。'}`);
+    if (opts.length) {
+      lines.push('选项有：' + opts.map((o) => `第 ${Number(o.index)} 项，${o.label}${o.description ? '，' + o.description : ''}`).join('；') + '。');
+      if (p.multiSelect) lines.push('这是多选题，语音里只可以说「跳过」，其他请到屏幕上点选。');
+      else lines.push('说出选项的内容或编号，也可以说「跳过」。');
+    } else lines.push('这道题需要在屏幕上作答。');
+    if (all.some((o) => o.other)) lines.push('需要自己输入文字的那一项，请到屏幕上填写。');
+    return lines.join('\n');
+  }
+
+  function handleCallPrompt(c, p) {
+    if (voice.call !== c || !p || p.kind !== 'ask') return;
+    const fp = p.fingerprint || 'ask';
+    if (!c.turn) c.turn = { baseline: null, jobId: state.outbox ? state.outbox.id : null, handled: new Set(), replySpoken: true, terminalAt: null, startedAt: Date.now() };
+    if (!c.turn.handled) c.turn.handled = new Set();
+    if (c.turn.handled.has(fp)) return;
+    c.turn.handled.add(fp);
+    let reply = '';
+    if (!c.turn.replySpoken && typeof c.turn.baseline === 'number') {
+      const msgs = latestVoiceMessages();
+      if (msgs.length > c.turn.baseline) reply = VC.extractNewReply(msgs, c.turn.baseline);
+    }
+    c.turn.replySpoken = true;
+    const speech = voicePromptSpeech(p, reply);
+    c.mode = 'answer'; c.awaitingAnswer = true; c.askingFp = fp; c.pendingAnswer = null; c.vad = null;
+    c.speakJob = { text: speech, caption: speech, save: true, addCaption: true, kind: 'question' };
+    speakCallText(c, c.speakJob).catch(() => {});
+  }
+
+  async function handleSpokenAnswer(c, text) {
+    if (voice.call !== c) return;
+    const p = state.prompt && state.promptKey === c.key && state.prompt.kind === 'ask' ? state.prompt : null;
+    if (!p || !c.awaitingAnswer) {
+      c.awaitingAnswer = false; c.mode = 'message'; c.askingFp = null;
+      if (!p) { sendCallTranscript(c, text).catch(() => {}); return; }
+    }
+    const decision = VC.matchSpokenChoice(text, p);
+    if (!decision) {
+      const hint = p.multiSelect
+        ? '这是多选题，语音里只能回答说「跳过」；其他选项请到屏幕上点选。'
+        : '我没听清你想选哪一个。请说出选项的内容，或者说第几个选项，也可以说「跳过」。';
+      addVoiceCallTurn(c, 'note', hint);
+      c.speakJob = { text: hint, caption: '', save: false, addCaption: false, kind: 'hint' };
+      speakCallText(c, c.speakJob).catch(() => {});
+      return;
+    }
+    c.pendingAnswer = { decision, fp: p.fingerprint, prompt: p, text };
+    submitCallAnswer(c).catch(() => {});
+  }
+
+  async function submitCallAnswer(c) {
+    if (voice.call !== c) return;
+    const pending = c.pendingAnswer;
+    if (!pending) { startVoiceListening(c); return; }
+    const p = state.prompt;
+    if (!p || state.promptKey !== c.key || p.fingerprint !== pending.fp) {
+      c.pendingAnswer = null;
+      if (p && p.kind === 'ask') {
+        c.awaitingAnswer = true; c.askingFp = p.fingerprint;
+        if (c.turn) c.turn.handled.delete(p.fingerprint);
+        handleCallPrompt(c, p);
+      } else { c.awaitingAnswer = false; c.askingFp = null; c.mode = 'message'; startVoiceListening(c); }
+      return;
+    }
+    c.phase = 'answering'; c.error = null; renderVoiceCall();
+    const result = await answerPromptAction(pending.decision.action, pending.decision.index);
+    if (voice.call !== c) return;
+    if (result && result.ok) {
+      c.pendingAnswer = null; c.awaitingAnswer = false; c.askingFp = null; c.mode = 'message';
+      const chosen = pending.decision.action === 'cancel' ? '跳过这题' : ((pending.prompt.options || []).find((o) => Number(o.index) === Number(pending.decision.index))?.label || '你的选择');
+      addVoiceCallTurn(c, 'note', pending.decision.action === 'cancel' ? '好，跳过这题。' : '已替你选择：' + chosen);
+      if (c.turn) { c.turn.baseline = latestVoiceMessages().length; c.turn.replySpoken = false; c.turn.terminalAt = null; if (!c.turn.handled) c.turn.handled = new Set(); c.turn.handled.add(pending.fp); }
+      c.phase = 'waiting'; renderVoiceCall();
+      setTimeout(() => { callTick(c).catch(() => {}); }, 80);
+      return;
+    }
+    const code = result && result.code ? result.code : 'answer_failed';
+    if (code === 'switched') return;
+    if (code === 'prompt_changed' || code === 'prompt_gone') {
+      c.pendingAnswer = null;
+      const nowPrompt = state.prompt && state.promptKey === c.key && state.prompt.kind === 'ask' ? state.prompt : null;
+      if (nowPrompt && nowPrompt.fingerprint !== pending.fp) {
+        c.awaitingAnswer = true; c.askingFp = nowPrompt.fingerprint;
+        if (c.turn) c.turn.handled.delete(nowPrompt.fingerprint);
+        handleCallPrompt(c, nowPrompt);
+      } else {
+        c.awaitingAnswer = false; c.askingFp = null; c.mode = 'message'; c.phase = 'waiting'; renderVoiceCall();
+        setTimeout(() => { callTick(c).catch(() => {}); }, 80);
+      }
+      return;
+    }
+    setVoiceCallError(c, { title: '选择没有送进窗口', message: (result && result.message) || '这次选择没有送出，可以重试这个选择。', retry: 'answer', retryLabel: '重试这个选择' });
+  }
+
+  async function callTick(c) {
+    if (voice.call !== c || c.ticking || c.ended) return;
+    if (state.selectedKey !== c.key) { endVoiceCall({ reason: 'switched', quiet: true }); return; }
+    if (!state.conv || !['waiting', 'listening', 'hearing'].includes(c.phase)) return;
+    c.ticking = true;
+    try {
+      const needNet = c.phase === 'waiting' || c.mode === 'answer' || c.awaitingAnswer;
+      if (needNet) {
+        try { await fetchCurrent(); } catch (_) {}
+        if (voice.call !== c) return;
+        if (state.selectedKey === c.key && state.conv && promptPollable(state.conv)) { try { await refreshPrompt(c.key); } catch (_) {} }
+        if (voice.call !== c) return;
+      }
+      const cur = latestVoiceConv();
+      const prompt = state.prompt && state.promptKey === c.key && state.prompt.kind === 'ask' && cur && cur.live ? state.prompt : null;
+      if (c.phase === 'waiting') { callWaitingTick(c, cur, prompt); return; }
+      if ((c.phase === 'listening' || c.phase === 'hearing')) {
+        if (c.mode === 'answer' && c.awaitingAnswer) {
+          if (prompt && c.askingFp && prompt.fingerprint === c.askingFp) return;
+          if (prompt) {
+            if (!c.turn || !c.turn.handled || !c.turn.handled.has(prompt.fingerprint)) { c.vad = null; handleCallPrompt(c, prompt); }
+            return;
+          }
+          c.awaitingAnswer = false; c.askingFp = null; c.mode = 'message'; c.vad = null;
+          addVoiceCallTurn(c, 'note', '屏幕上的选择题已经结束了。');
+          startVoiceListening(c);
+          return;
+        }
+        if (c.mode === 'message' && prompt && (!c.turn || !c.turn.handled || !c.turn.handled.has(prompt.fingerprint))) {
+          c.vad = null;
+          handleCallPrompt(c, prompt);
+        }
+      }
+    } finally { c.ticking = false; }
+  }
+
+  function callWaitingTick(c, cur, prompt) {
+    if (voice.call !== c || c.phase !== 'waiting' || !c.turn) return;
+    if (prompt) {
+      const fp = prompt.fingerprint || 'ask';
+      if (!c.turn.handled) c.turn.handled = new Set();
+      if (!c.turn.handled.has(fp)) { handleCallPrompt(c, prompt); return; }
+    } else if (c.turn.handled && c.turn.handled.size) c.turn.handled.clear();
+    const ob = state.outbox;
+    if (c.turn.jobId == null) { callFallbackTurnCheck(c, cur); return; }
+    if (!ob) return;
+    if (ob.id !== c.turn.jobId) {
+      if (ob.state === 'error' && ob.error === 'service_restarted') {
+        c.turn = null;
+        setVoiceCallError(c, { title: 'Claude Desk 刚重启过', message: '重启前这句话可能已经送到窗口，也可能没有。为避免重复发送，没有自动重试；请先看屏幕确认。', retry: 'resume', retryLabel: '继续通话' });
+      }
+      return;
+    }
+    if (ob.state === 'running' || ob.state === 'queued' || ob.state === 'waiting') { c.turn.terminalAt = null; return; }
+    if (ob.state === 'done') {
+      if (!c.turn.terminalAt) c.turn.terminalAt = Date.now();
+      const msgs = cur && Array.isArray(cur.messages) ? cur.messages : [];
+      let reply = '';
+      try { reply = VC.extractNewReply(msgs, c.turn.baseline); } catch (_) {}
+      if (reply) {
+        c.turn.replySpoken = true; c.turn.terminalAt = null;
+        c.mode = 'message'; c.awaitingAnswer = false; c.askingFp = null;
+        c.speakJob = { text: reply, caption: reply, save: true, addCaption: true, kind: 'reply' };
+        speakCallText(c, c.speakJob).catch(() => {});
+        return;
+      }
+      if (Date.now() - c.turn.terminalAt > 1600) {
+        c.turn = null;
+        addVoiceCallTurn(c, 'note', 'Claude 这一轮没有文字回复，详细过程在会话里。');
+        c.mode = 'message';
+        startVoiceListening(c);
+      }
+      return;
+    }
+    if (ob.state === 'error') {
+      const code = ob.error || '';
+      c.turn = null;
+      setVoiceCallError(c, { title: '这一轮没有完成', message: outboxErrorCopy(code), retry: 'resume', retryLabel: '继续通话' });
+      return;
+    }
+    if (ob.state === 'paused') {
+      c.turn = null;
+      setVoiceCallError(c, { title: '这一轮被暂停了', message: '你在终端里中断了这一轮，或者 Claude Desk 暂停了它。继续通话后可以再说一次。', retry: 'resume', retryLabel: '继续通话' });
+      return;
+    }
+    if (ob.state === 'recalled') {
+      c.turn = null;
+      setVoiceCallError(c, { title: '这句话被撤回了', message: '待发的消息被撤回了，所以这一轮没有回复。原文还在想法收件箱里。', retry: 'resume', retryLabel: '继续通话' });
+    }
+  }
+
+  // Only used when a call answers a question that was not sent by the call itself (no outbox job to watch).
+  function callFallbackTurnCheck(c, cur) {
+    if (!c.turn || typeof c.turn.baseline !== 'number') return;
+    const msgs = cur && Array.isArray(cur.messages) ? cur.messages : [];
+    let reply = '';
+    try { reply = VC.extractNewReply(msgs, c.turn.baseline); } catch (_) {}
+    const busy = !!cur && (cur.status === 'busy' || cur.status === 'waiting');
+    if (reply && cur && !busy) {
+      if (!c.turn.terminalAt) c.turn.terminalAt = Date.now();
+      if (Date.now() - c.turn.terminalAt < 350) return;
+      c.turn.replySpoken = true; c.turn.terminalAt = null;
+      c.mode = 'message'; c.awaitingAnswer = false; c.askingFp = null;
+      c.speakJob = { text: reply, caption: reply, save: true, addCaption: true, kind: 'reply' };
+      speakCallText(c, c.speakJob).catch(() => {});
+    } else c.turn.terminalAt = null;
+  }
+
+  async function postVoiceInboxEntry(payload, { retries = 2 } = {}) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const res = await fetch('/api/voice/inbox/add', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' }, body: JSON.stringify(payload),
+        });
+        if (res.status === 401) { window.location.reload(); return null; }
+        let data = null; try { data = await res.json(); } catch (_) {}
+        if (res.ok && data && data.ok) {
+          if (!data.duplicate) { bumpVoiceCounts((data.entry && data.entry.speaker) || payload.speaker || 'you', 1); scheduleVoiceCountsRefresh(); }
+          return (data && data.entry) || null;
+        }
+        if (res.status >= 500 || res.status === 429) { await voiceSleep(500 * (attempt + 1)); continue; }
+        return null;
+      } catch (_) { await voiceSleep(500 * (attempt + 1)); }
+    }
+    return null;
+  }
+
+  function saveCallClaudeEntry(c, text) {
+    // Claude's words are kept in the same private journal, tagged with the call and session they belong to.
+    postVoiceInboxEntry({ text, speaker: 'claude', source: 'reply', callId: c.id, session: { key: c.key, title: c.title } }).catch(() => {});
+  }
+
+  async function speakCallText(c, job) {
+    if (voice.call !== c || !job) return;
+    const token = ++c.speakToken;
+    c.phase = 'speaking'; c.error = null; c.spokenTruncated = false; c.spokenChars = 0; c.spokenOriginal = 0;
+    if (job.addCaption !== false && !job.captionAdded) { job.captionAdded = true; addVoiceCallTurn(c, 'claude', job.caption != null ? job.caption : job.text); }
+    if (job.save && !job.saved) { job.saved = true; saveCallClaudeEntry(c, job.saveText != null ? job.saveText : job.text); }
+    renderVoiceCall();
+    let res;
+    try {
+      res = await fetch('/api/voice/speak', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ text: job.text }),
+      });
+    } catch (_) {
+      if (voice.call !== c || c.speakToken !== token) return;
+      setVoiceCallError(c, { title: '朗读没有开始', message: '连接中断了。回复已经在文字稿里，可以重试朗读。', retry: 'speak', retryLabel: '重试朗读' });
+      return;
+    }
+    if (voice.call !== c || c.speakToken !== token) return;
+    if (!res.ok) {
+      let data = null; try { data = await res.json(); } catch (_) {}
+      const code = (data && (data.error || data.message)) || ('http_' + res.status);
+      if (res.status === 422 || code === 'nothing_to_speak') {
+        c.speakJob = null;
+        addVoiceCallTurn(c, 'note', '这条回复里没有可以朗读的文字，已经留在文字稿里。');
+        onVoiceSpeechFinished(c);
+        return;
+      }
+      setVoiceCallError(c, { title: '朗读没有成功', message: voiceErrorCopy(code), retry: 'speak', retryLabel: '重试朗读' });
+      return;
+    }
+    let blob;
+    try { blob = await res.blob(); } catch (_) {
+      if (voice.call !== c || c.speakToken !== token) return;
+      setVoiceCallError(c, { title: '朗读没有传完', message: '连接中断了。回复已经在文字稿里，可以重试朗读。', retry: 'speak', retryLabel: '重试朗读' });
+      return;
+    }
+    if (voice.call !== c || c.speakToken !== token) return;
+    c.spokenTruncated = res.headers.get('x-desk-spoken-truncated') === '1';
+    c.spokenChars = Number(res.headers.get('x-desk-spoken-chars') || 0);
+    c.spokenOriginal = Number(res.headers.get('x-desk-spoken-original') || 0);
+    if (c.spokenTruncated) renderVoiceCall();
+    playVoiceAudioBlob(c, token, blob);
+  }
+
+  async function playVoiceAudioBlob(c, token, blob) {
+    if (voice.call !== c || c.speakToken !== token) return;
+    clearVoiceAudioElement();
+    if (!voice.audio) { voice.audio = new Audio(); voice.audio.playsInline = true; voice.audio.setAttribute('playsinline', ''); }
+    const audio = voice.audio;
+    const url = URL.createObjectURL(blob);
+    voice.audioUrl = url;
+    audio.muted = false; audio.volume = 1;
+    audio.onended = () => {
+      if (voice.call !== c || c.speakToken !== token) return;
+      audio.onended = null; audio.onerror = null;
+      onVoiceSpeechFinished(c);
+    };
+    audio.onerror = () => {
+      if (voice.call !== c || c.speakToken !== token) return;
+      audio.onended = null; audio.onerror = null;
+      setVoiceCallError(c, { title: '朗读没有播放出来', message: '浏览器没法播放这段语音。回复已经在文字稿和收件箱里，可以重试朗读。', retry: 'speak', retryLabel: '重试朗读' });
+    };
+    audio.src = url;
+    try { await audio.play(); }
+    catch (e) {
+      if (voice.call !== c || c.speakToken !== token) return;
+      audio.onended = null; audio.onerror = null;
+      setVoiceCallError(c, { title: '朗读被浏览器拦住了', message: '点「重试朗读」再试一次；如果仍然没有声音，检查手机是否静音或连着别的蓝牙音频设备。回复已经在文字稿和收件箱里。', retry: 'speak', retryLabel: '重试朗读' });
+    }
+  }
+
+  function onVoiceSpeechFinished(c) {
+    if (voice.call !== c) return;
+    clearVoiceAudioElement();
+    c.speakJob = null;
+    startVoiceListening(c);
+  }
+
+  function interruptVoiceSpeech() {
+    const c = voice.call;
+    if (!c || c.phase !== 'speaking') return;
+    c.speakToken++;
+    clearVoiceAudioElement();
+    c.speakJob = null;
+    startVoiceListening(c);
+  }
+
+  function setVoiceCallError(c, info) {
+    if (voice.call !== c) return;
+    stopVoiceAudio();
+    c.vad = null;
+    c.error = { title: info.title || '通话暂时停住了', message: info.message || '请稍后再试。', retry: info.retry || null, retryLabel: info.retryLabel || '继续通话' };
+    c.phase = 'error';
+    if (!c.error.retry && c.cap) {
+      const dead = c.cap; c.cap = null; if (voice.capture === dead) voice.capture = null;
+      closeVoiceCapture(dead);
+    }
+    renderVoiceCall();
+  }
+
+  function retryVoiceCall() {
+    const c = voice.call;
+    if (!c || c.phase !== 'error' || !c.error) return;
+    const err = c.error;
+    c.error = null;
+    if (err.retry === 'init') {
+      if (c.cap) { const old = c.cap; c.cap = null; if (voice.capture === old) voice.capture = null; closeVoiceCapture(old); }
+      beginVoiceCallSetup(c).catch(() => {}); return;
+    }
+    if (err.retry === 'upload' && c.pendingUpload) { c.phase = 'transcribing'; renderVoiceCall(); uploadVoiceUtterance(c).catch(() => {}); return; }
+    if (err.retry === 'send' && typeof c.pendingSendText === 'string') { sendCallTranscript(c, c.pendingSendText).catch(() => {}); return; }
+    if (err.retry === 'speak' && c.speakJob) { speakCallText(c, c.speakJob).catch(() => {}); return; }
+    if (err.retry === 'answer' && c.pendingAnswer) { submitCallAnswer(c).catch(() => {}); return; }
+    c.phase = 'listening'; c.error = null; startVoiceListening(c);
+  }
+
+  function endVoiceCall({ reason = '', quiet = false } = {}) {
+    const c = voice.call;
+    if (!c) return;
+    const wasTranscribing = c.phase === 'transcribing';
+    voice.call = null; c.ended = true; c.startToken++; c.speakToken++;
+    if (c.pollTimer) { clearInterval(c.pollTimer); c.pollTimer = null; }
+    c.vad = null;
+    const cap = c.cap; c.cap = null;
+    stopVoiceAudio();
+    if (cap) closeVoiceCapture(cap);
+    if (voice.capture && voice.capture.mode === 'call') voice.capture = null;
+    el.callLayer.hidden = true; el.callPill.hidden = true;
+    syncModalOpen();
+    if (wasTranscribing) setTimeout(() => { refreshVoiceCounts(); }, 2600);
+    if (!quiet && reason === 'switched') toast('已切换会话，通话结束。你说过的话都留在想法收件箱里');
+  }
+
+  function minimizeVoiceCall() {
+    const c = voice.call; if (!c) return;
+    c.minimized = true;
+    el.callLayer.hidden = true; el.callPill.hidden = false;
+    syncModalOpen(); renderVoiceCallPill(c);
+  }
+
+  function openVoiceCallLayer() {
+    const c = voice.call; if (!c) return;
+    c.minimized = false;
+    el.callPill.hidden = true; el.callLayer.hidden = false;
+    syncModalOpen(); renderVoiceCall();
+    try { el.callCard.focus({ preventScroll: true }); } catch (_) {}
+  }
+
+  function voiceCallCopy(c) {
+    const title = c.title || '当前会话';
+    switch (c.phase) {
+      case 'starting': return { status: '正在准备通话…', detail: '正在检查本机语音引擎并打开麦克风。首次使用需要允许浏览器访问麦克风。' };
+      case 'listening':
+        if (c.mode === 'answer') return { status: '请说出你的选择…', detail: '说出选项的内容或编号，也可以说「跳过」。' };
+        return { status: '请说，我在听…', detail: '说完停顿一下，我会转成文字发给 Claude，同时记进想法收件箱。' };
+      case 'hearing': return { status: '正在听你说…', detail: c.mode === 'answer' ? '说完停顿一下，我会把你的选择告诉 Claude。' : '说完停顿一下，我会转成文字发给 Claude。' };
+      case 'transcribing': return { status: '正在转成文字…', detail: '本机 whisper.cpp 离线识别，录音只保存在这台 Mac 上。' };
+      case 'sending': return { status: '正在发给 Claude…', detail: '这句话已经记进想法收件箱，正在送进会话。' };
+      case 'answering': return { status: '正在把选择告诉 Claude…', detail: '你的回答正在送进窗口。' };
+      case 'waiting': return { status: '等 Claude 回复…', detail: `已发给「${title}」。它回答时我会读给你听，回复也会留在文字稿里。` };
+      case 'speaking':
+        if (c.spokenTruncated) return { status: '正在读回复…', detail: `回复较长，只朗读了前 ${c.spokenChars || ''} 字${c.spokenOriginal ? `（全文约 ${c.spokenOriginal} 字）` : ''}，完整内容在文字稿和收件箱里。` };
+        if (c.speakJob && c.speakJob.kind === 'hint') return { status: '请再听我说一句…', detail: '没听清你的选择，我在给你一点提示。' };
+        if (c.mode === 'answer') return { status: 'Claude 在等你的选择…', detail: '正在朗读问题和选项 · 听完直接说出你的选择。' };
+        return { status: 'Claude 正在回答…', detail: '正在朗读回复 · 点「打断朗读」可以随时插话。' };
+      case 'error': return { status: (c.error && c.error.title) || '通话暂时停住了', detail: (c.error && c.error.message) || '请稍后再试。' };
+      default: return { status: '通话中', detail: '' };
+    }
+  }
+
+  function renderVoiceCall() {
+    const c = voice.call; if (!c || !el.callLayer) return;
+    const orb = el.callOrb;
+    if (orb) orb.dataset.state = c.phase;
+    if (el.callCard) { el.callCard.dataset.phase = c.phase; el.callCard.dataset.mode = c.mode || 'message'; }
+    if (el.callTitle) el.callTitle.textContent = '和 Claude 说话';
+    if (el.callTarget) el.callTarget.textContent = `正在和「${c.title || '当前会话'}」通话`;
+    const copy = voiceCallCopy(c);
+    if (el.callStatus) el.callStatus.textContent = copy.status;
+    if (el.callDetail) el.callDetail.textContent = copy.detail;
+    if (el.callInterrupt) el.callInterrupt.hidden = c.phase !== 'speaking';
+    if (el.callRetry) {
+      const show = c.phase === 'error' && !!(c.error && c.error.retry);
+      el.callRetry.hidden = !show;
+      if (show) el.callRetry.textContent = c.error.retryLabel || '继续通话';
+    }
+    if (el.callEndLabel) el.callEndLabel.textContent = c.phase === 'error' ? '结束通话' : '挂断';
+    renderVoiceCallCaptions(c);
+    renderVoiceCallPill(c);
+  }
+
+  function renderVoiceCallCaptions(c) {
+    const node = el.callCaptions; if (!node) return;
+    const list = c.turns || [];
+    const pending = c.phase === 'transcribing';
+    const shown = list.slice(-16);
+    const sig = `${list.length}|${shown.length ? shown[shown.length - 1].at : 0}|${pending ? 't' : ''}`;
+    if (node.dataset.sig === sig) return;
+    node.dataset.sig = sig;
+    let html = '';
+    if (list.length > shown.length) html += `<p class="call-cap-more">前面还有 ${list.length - shown.length} 句，全部保存在想法收件箱</p>`;
+    for (const t of shown) {
+      if (t.role === 'note') { html += `<p class="call-cap-note">${esc(t.text)}</p>`; continue; }
+      const who = t.role === 'you' ? '你' : 'Claude';
+      html += `<div class="call-cap ${t.role === 'you' ? 'you' : 'claude'}"><span class="call-cap-who">${who}</span><p dir="auto">${esc(t.text)}</p></div>`;
+    }
+    if (pending) html += '<div class="call-cap you pending"><span class="call-cap-who">你</span><p>正在转成文字…</p></div>';
+    if (!html) html = '<p class="call-cap-empty">通话文字会实时出现在这里</p>';
+    node.innerHTML = html;
+    node.scrollTop = node.scrollHeight;
+  }
+
+  function renderVoiceCallPill(c) {
+    if (!c || !el.callPill) return;
+    const orb = c.phase;
+    if (el.callPillDot) el.callPillDot.dataset.state = orb;
+    const copy = voiceCallCopy(c);
+    if (el.callPillTitle) el.callPillTitle.textContent = copy.status;
+    if (el.callPillSub) el.callPillSub.textContent = `和「${c.title || '当前会话'}」通话中 · 点此回到通话`;
+  }
+
+  // ── idea inbox ──
+  function paintVoiceInboxStatus() {
+    const node = el.inboxStatus; if (!node) return;
+    const ib = voice.inbox;
+    if (!ib.status) { node.hidden = true; node.textContent = ''; node.dataset.tone = 'idle'; return; }
+    node.hidden = false; node.textContent = ib.status; node.dataset.tone = ib.statusTone || 'idle';
+  }
+
+  function setVoiceInboxStatus(text, tone = 'idle', { sticky = false } = {}) {
+    const ib = voice.inbox;
+    clearTimeout(ib.statusTimer); ib.statusTimer = null;
+    ib.status = text || ''; ib.statusTone = tone || 'idle';
+    paintVoiceInboxStatus();
+    if (text && !sticky) ib.statusTimer = setTimeout(() => { if (ib.status === text) { ib.status = ''; ib.statusTone = 'idle'; paintVoiceInboxStatus(); } }, 3800);
+  }
+
+  function inboxSendTarget() {
+    const conv = state.conv;
+    if (!conv || !canWrite(conv) || !conv.id) return { ok: false, title: '' };
+    return { ok: true, key: state.selectedKey, title: conv.title || '当前会话', conv };
+  }
+
+  function inboxTimeLabel(ts) {
+    const n = Number(ts); if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    if (!Number.isFinite(d.getTime())) return '';
+    const diff = dayNumber(n) - dayNumber(Date.now());
+    if (diff === 0) return `今天 ${formatHM(n)}`;
+    if (diff === -1) return `昨天 ${formatHM(n)}`;
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return `${sameYear ? '' : d.getFullYear() + '年'}${d.getMonth() + 1}月${d.getDate()}日 ${formatHM(n)}`;
+  }
+
+  function inboxSourceLabel(e) {
+    if (e.speaker === 'claude') return 'Claude 回复';
+    if (e.source === 'call') return '通话';
+    if (e.source === 'manual') return '手写';
+    if (e.source === 'note') return '口述';
+    return '记录';
+  }
+
+  function formatVoiceDuration(ms) {
+    const n = Number(ms); if (!Number.isFinite(n) || n <= 0) return '';
+    const s = n / 1000;
+    if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} 秒`;
+    return `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`;
+  }
+
+  function inboxFilteredEntries() {
+    const ib = voice.inbox;
+    return ib.entries.filter((e) => ib.filter === 'all' || e.speaker !== 'claude').slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+  }
+
+  function inboxItemHtml(e) {
+    const ib = voice.inbox;
+    const mine = e.speaker !== 'claude';
+    const whoCls = e.speaker === 'claude' ? 'claude' : e.speaker === 'note' ? 'note' : 'you';
+    const who = whoCls === 'claude' ? 'Claude' : whoCls === 'note' ? '备注' : '我';
+    const editing = ib.editId === e.id;
+    const deleting = ib.deleteId === e.id;
+    const sending = ib.sendId === e.id;
+    const target = inboxSendTarget();
+    const sessionTitle = e.session && (e.session.title || e.session.key) ? String(e.session.title || e.session.key) : '';
+    const audioSrc = e.audioUrl || (e.audio ? `/api/voice/audio/${enc(e.id)}` : '');
+    const dur = formatVoiceDuration(e.durationMs);
+    const head = `<div class="inbox-item-head"><span class="inbox-who ${whoCls}">${esc(who)}</span><span class="inbox-src">${esc(inboxSourceLabel(e))}</span>${sessionTitle ? `<span class="inbox-session" title="来自会话：${esc(sessionTitle)}">${esc(sessionTitle)}</span>` : ''}${ib.sentId === e.id ? '<span class="inbox-sent">已发出</span>' : ''}<time class="inbox-time" datetime="${esc(new Date(Number(e.at) || Date.now()).toISOString())}">${esc(inboxTimeLabel(e.at))}</time></div>`;
+    if (editing) {
+      return `<article class="inbox-item is-editing ${whoCls === 'claude' ? 'is-claude' : ''}" data-entry-id="${esc(e.id)}">${head}<textarea class="inbox-edit" rows="4" maxlength="20000" aria-label="修改这条想法的文字"${ib.editBusy ? ' disabled' : ''}>${esc(ib.editText == null ? e.text : ib.editText)}</textarea><div class="inbox-actions"><button type="button" class="inbox-act primary" data-inbox-action="save-edit"${ib.editBusy ? ' disabled' : ''}>${ib.editBusy ? '正在保存…' : '保存修改'}</button><button type="button" class="inbox-act" data-inbox-action="cancel-edit"${ib.editBusy ? ' disabled' : ''}>取消</button></div></article>`;
+    }
+    let audio = '';
+    if (audioSrc) {
+      audio = `<div class="inbox-recording"><span class="inbox-rec-label">${dur ? `原始录音 · ${esc(dur)}` : '原始录音'}</span><audio class="inbox-audio" controls preload="none" src="${esc(audioSrc)}" aria-label="播放这条想法的原始录音"></audio></div>`;
+    }
+    let sendLabel = '发给 Claude';
+    let sendTitle = target.ok ? `把这条想法发进当前会话「${target.title}」` : '先在左侧打开一个可以发送指令的会话';
+    let sendDisabled = false;
+    if (sending) sendLabel = '正在发送…';
+    else if (voice.call) { sendLabel = '通话中暂不能发'; sendTitle = '正在和 Claude 通话，挂断后再从收件箱发送'; sendDisabled = true; }
+    else if (!target.ok) { sendLabel = '先打开一个会话'; sendDisabled = true; }
+    else if (Array.from(String(e.text || '')).length > ((target.conv.write && target.conv.write.maxChars) || 32000)) { sendLabel = '太长发不了'; sendTitle = '这条想法超过了当前会话单次发送的字数上限'; sendDisabled = true; }
+    if (ib.editBusy || ib.deleteBusy) sendDisabled = true;
+    const sendBtn = mine ? `<button type="button" class="inbox-act send" data-inbox-action="send" data-id="${esc(e.id)}" title="${esc(sendTitle)}"${sendDisabled || sending ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.2 10.8 12 5l5.8 5.8"/></svg>${esc(sendLabel)}</button>` : '';
+    const actions = `<div class="inbox-actions">${sendBtn}<button type="button" class="inbox-act${mine ? '' : ' push'}" data-inbox-action="edit" data-id="${esc(e.id)}"${ib.deleteBusy ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.8 5.2 4 4M4.5 19.5l1-4.6L16.2 4.2a1.6 1.6 0 0 1 2.3 0l1.3 1.3a1.6 1.6 0 0 1 0 2.3L9.1 18.5l-4.6 1Z"/></svg>编辑文字</button><button type="button" class="inbox-act danger" data-inbox-action="delete-ask" data-id="${esc(e.id)}"${ib.deleteBusy ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.2h15M9.5 7.2V4.8h5v2.4M6.8 7.2l.9 12.1h8.6l.9-12.1M10.2 10.8v5M13.8 10.8v5"/></svg>删除</button></div>`;
+    const confirm = deleting ? `<div class="inbox-confirm"><span>删除后，这条文字${audioSrc ? '和原始录音' : ''}都会从这台 Mac 上移除，不能恢复。</span><button type="button" class="inbox-act danger solid" data-inbox-action="delete-yes"${ib.deleteBusy ? ' disabled' : ''}>${ib.deleteBusy ? '正在删除…' : '确认删除'}</button><button type="button" class="inbox-act" data-inbox-action="delete-no"${ib.deleteBusy ? ' disabled' : ''}>保留</button></div>` : '';
+    const metaNotes = `${e.editedAt ? '<span class="inbox-edited">已编辑</span>' : ''}${e.truncated ? '<span class="inbox-edited">原文过长，已截断保存</span>' : ''}`;
+    return `<article class="inbox-item ${whoCls === 'claude' ? 'is-claude' : ''}${deleting ? ' is-confirming' : ''}" data-entry-id="${esc(e.id)}">${head}${metaNotes ? `<div class="inbox-flags">${metaNotes}</div>` : ''}<p class="inbox-text" dir="auto">${esc(e.text)}</p>${audio}${actions}${confirm}</article>`;
+  }
+
+  function renderVoiceInbox() {
+    const ib = voice.inbox;
+    if (!el.inboxModal) return;
+    if (el.inboxTabMine) { const a = ib.filter === 'mine'; el.inboxTabMine.classList.toggle('is-active', a); el.inboxTabMine.setAttribute('aria-selected', a ? 'true' : 'false'); }
+    if (el.inboxTabAll) { const a = ib.filter === 'all'; el.inboxTabAll.classList.toggle('is-active', a); el.inboxTabAll.setAttribute('aria-selected', a ? 'true' : 'false'); }
+    if (el.inboxMineCount) el.inboxMineCount.textContent = String(voice.counts.mine || 0);
+    if (el.inboxAllCount) el.inboxAllCount.textContent = String(voice.counts.total || 0);
+    if (el.inboxNoteAdd) { el.inboxNoteAdd.disabled = !!ib.noteBusy; el.inboxNoteAdd.textContent = ib.noteBusy ? '记下中…' : '记下'; }
+    if (el.inboxNoteInput) el.inboxNoteInput.disabled = !!ib.noteBusy;
+    paintVoiceInboxStatus();
+    const list = inboxFilteredEntries();
+    let html = '';
+    if (!ib.loaded && ib.loading) {
+      html = '<div class="inbox-empty"><strong>正在读取想法…</strong><span>文字和录音都保存在这台 Mac 上。</span></div>';
+    } else if (ib.error && !ib.entries.length) {
+      html = `<div class="inbox-empty"><strong>收件箱暂时没读出来</strong><span>${esc(ib.error)}。记录仍保存在 Mac 上，不会因为这次没读到而丢失。</span><button type="button" class="inbox-act primary" data-inbox-action="retry">重新读取</button></div>`;
+    } else if (!list.length) {
+      html = ib.filter === 'mine'
+        ? '<div class="inbox-empty"><strong>还没有记下想法</strong><span>点输入框旁的麦克风，把想法说出来转成文字；或者点电话按钮，和 Claude 免提交谈。你说过的每句话都会先落到这里。</span></div>'
+        : '<div class="inbox-empty"><strong>收件箱还是空的</strong><span>通话时 Claude 的回答也会保存在这里；也可以在上面的输入框直接手写一条。</span></div>';
+    } else {
+      html = list.map(inboxItemHtml).join('');
+    }
+    if (el.inboxList && el.inboxList._cadHtml !== html) { el.inboxList.innerHTML = html; el.inboxList._cadHtml = html; }
+    if (ib.editId && el.inboxList) {
+      const ta = el.inboxList.querySelector('.inbox-edit');
+      if (ta && document.activeElement !== ta) { try { ta.focus({ preventScroll: true }); const end = ta.value.length; ta.setSelectionRange(end, end); } catch (_) {} }
+    }
+    if (el.inboxFoot) {
+      let foot;
+      if (ib.error && ib.loaded) foot = '刚才刷新失败了，下面是你上次读到的记录；它们仍保存在 Mac 上。';
+      else if (ib.loading && !ib.loaded) foot = '正在读取想法收件箱…';
+      else {
+        const all = voice.counts.total || ib.entries.length;
+        foot = `共 ${fmtNum(all)} 条记录 · 我的想法 ${fmtNum(voice.counts.mine || 0)} 条 · 文字和录音只保存在这台 Mac 上`;
+        if (ib.entries.length && all > ib.entries.length) foot += ` · 当前显示最近 ${fmtNum(ib.entries.length)} 条`;
+      }
+      el.inboxFoot.textContent = foot;
+    }
+  }
+
+  async function refreshVoiceInbox({ quiet = false } = {}) {
+    const ib = voice.inbox;
+    if (!ib.open) return;
+    const seq = ++ib.seq;
+    if (!quiet || !ib.loaded) { ib.loading = true; if (!ib.loaded) renderVoiceInbox(); }
+    try {
+      const res = await fetch('/api/voice/inbox?limit=5000', { cache: 'no-store', headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      if (res.status === 401) { window.location.reload(); return; }
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('http_' + res.status));
+      if (seq !== ib.seq) return;
+      ib.entries = Array.isArray(data.entries) ? data.entries : [];
+      ib.loaded = true; ib.error = null;
+      if (typeof data.total === 'number' && data.entries && data.entries.length < data.total && voice.counts.total === 0) { /* counts come from /status */ }
+      if (ib.editId && !ib.entries.some((e) => e.id === ib.editId)) { ib.editId = null; ib.editText = null; ib.editBusy = false; }
+      if (ib.deleteId && !ib.entries.some((e) => e.id === ib.deleteId)) { ib.deleteId = null; ib.deleteBusy = false; }
+      scheduleVoiceInboxReloadSoon();
+    } catch (e) {
+      if (seq !== ib.seq) return;
+      if (!quiet || !ib.loaded) ib.error = '连接不上 Claude Desk，或者服务暂时不可用';
+    } finally {
+      if (seq === ib.seq) { ib.loading = false; if (ib.open) renderVoiceInbox(); }
+    }
+  }
+
+  // Coalesce rapid refreshes (a call writing a reply while the inbox is open) so typing or playback is not interrupted.
+  function scheduleVoiceInboxReloadSoon() {
+    if (!voice.inbox.open) return;
+    clearTimeout(voice.inboxReloadTimer);
+    voice.inboxReloadTimer = setTimeout(() => { if (voice.inbox.open && !voice.inbox.editId && !voice.inbox.deleteBusy) refreshVoiceInbox({ quiet: true }).catch(() => {}); }, 700);
+  }
+
+  function openVoiceInbox() {
+    const ib = voice.inbox;
+    if (ib.open) return;
+    if (voice.call && !voice.call.minimized) minimizeVoiceCall();
+    ib.open = true; ib.error = null; ib.status = ''; ib.statusTone = 'idle';
+    ib.returnFocus = document.activeElement && document.activeElement.focus ? document.activeElement : null;
+    el.inboxModal.hidden = false;
+    syncModalOpen();
+    renderVoiceInbox();
+    try { el.inboxClose.focus({ preventScroll: true }); } catch (_) {}
+    refreshVoiceInbox().catch(() => {});
+    refreshVoiceCounts().catch(() => {});
+  }
+
+  function closeVoiceInbox() {
+    const ib = voice.inbox;
+    if (!ib.open) return;
+    ib.open = false; ib.seq++;
+    clearTimeout(ib.statusTimer); ib.statusTimer = null; clearTimeout(voice.inboxReloadTimer);
+    ib.status = ''; ib.statusTone = 'idle';
+    ib.editId = null; ib.editText = null; ib.editBusy = false; ib.deleteId = null; ib.deleteBusy = false; ib.sendId = null;
+    try { $$('audio', el.inboxList).forEach((a) => { try { a.pause(); } catch (_) {} }); } catch (_) {}
+    el.inboxModal.hidden = true;
+    syncModalOpen();
+    const ret = ib.returnFocus; ib.returnFocus = null;
+    if (ret && ret.isConnected) { try { ret.focus({ preventScroll: true }); } catch (_) {} }
+    else if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (_) {} }
+  }
+
+  function setVoiceInboxFilter(filter) {
+    const ib = voice.inbox;
+    if (ib.filter === filter) return;
+    ib.filter = filter; ib.editId = null; ib.editText = null; ib.deleteId = null;
+    try { $$('audio', el.inboxList).forEach((a) => { try { a.pause(); } catch (_) {} }); } catch (_) {}
+    renderVoiceInbox();
+    if (!ib.loaded && !ib.loading) refreshVoiceInbox().catch(() => {});
+  }
+
+  async function submitVoiceInboxNote() {
+    const ib = voice.inbox;
+    if (ib.noteBusy) return;
+    const raw = el.inboxNoteInput ? el.inboxNoteInput.value : '';
+    const text = raw.trim();
+    if (!text) { setVoiceInboxStatus('先写下一条想法，再点「记下」。', 'warn'); try { el.inboxNoteInput.focus(); } catch (_) {} return; }
+    if (Array.from(text).length > 20000) { setVoiceInboxStatus('这条想法太长了，最多 20,000 字。', 'error', { sticky: true }); return; }
+    ib.noteBusy = true;
+    if (el.inboxNoteAdd) { el.inboxNoteAdd.disabled = true; el.inboxNoteAdd.textContent = '记下中…'; }
+    if (el.inboxNoteInput) el.inboxNoteInput.disabled = true;
+    let ok = false, message = '';
+    try {
+      const res = await fetch('/api/voice/inbox/add', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ text, source: 'manual' }),
+      });
+      if (res.status === 401) { window.location.reload(); return; }
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.entry) {
+        ok = true;
+        if (!data.duplicate) { ib.entries.unshift(data.entry); bumpVoiceCounts(data.entry.speaker || 'you', 1); scheduleVoiceCountsRefresh(); }
+      } else {
+        const code = (data && data.error) || ('http_' + res.status);
+        message = voiceErrorCopy(code);
+      }
+    } catch (_) { message = '网络中断了，这条想法还没有记下，文字还留在输入框里。'; }
+    ib.noteBusy = false;
+    if (el.inboxNoteInput) el.inboxNoteInput.disabled = false;
+    if (ok) {
+      if (el.inboxNoteInput) el.inboxNoteInput.value = '';
+      setVoiceInboxStatus('已记下这条想法，保存在这台 Mac 上。', 'ok');
+      renderVoiceInbox();
+      if (ib.open && el.inboxNoteInput) { try { el.inboxNoteInput.focus(); } catch (_) {} }
+    } else {
+      if (el.inboxNoteAdd) { el.inboxNoteAdd.disabled = false; el.inboxNoteAdd.textContent = '记下'; }
+      setVoiceInboxStatus('没有记下来：' + message, 'error', { sticky: true });
+      if (ib.open && el.inboxNoteInput) { try { el.inboxNoteInput.focus(); } catch (_) {} }
+    }
+  }
+
+  function beginVoiceEdit(id) {
+    const ib = voice.inbox; const e = ib.entries.find((x) => x.id === id); if (!e) return;
+    ib.editId = id; ib.editText = e.text; ib.editBusy = false; ib.deleteId = null; ib.sentId = null;
+    clearTimeout(ib.statusTimer); ib.status = ''; ib.statusTone = 'idle';
+    renderVoiceInbox();
+  }
+
+  function cancelVoiceEdit() {
+    const ib = voice.inbox;
+    if (!ib.editId) return;
+    ib.editId = null; ib.editText = null; ib.editBusy = false;
+    renderVoiceInbox();
+  }
+
+  async function saveVoiceEdit() {
+    const ib = voice.inbox;
+    if (!ib.editId || ib.editBusy) return;
+    const id = ib.editId;
+    const text = String(ib.editText == null ? '' : ib.editText).trim();
+    if (!text) { setVoiceInboxStatus('想法不能改成空白；想移除请点「删除」。', 'warn', { sticky: true }); return; }
+    ib.editBusy = true; renderVoiceInbox();
+    let ok = false, message = '';
+    try {
+      const res = await fetch('/api/voice/inbox/edit', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ id, text }),
+      });
+      if (res.status === 401) { window.location.reload(); return; }
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.entry) {
+        const i = ib.entries.findIndex((x) => x.id === id); if (i >= 0) ib.entries[i] = data.entry;
+        ib.editId = null; ib.editText = null; ib.editBusy = false; ok = true;
+      } else message = voiceErrorCopy((data && data.error) || ('http_' + res.status));
+    } catch (_) { message = '网络中断了，修改还没有保存，文字还在编辑框里。'; }
+    if (ok) { setVoiceInboxStatus('修改已保存。', 'ok'); renderVoiceInbox(); }
+    else {
+      ib.editBusy = false;
+      setVoiceInboxStatus('没有保存：' + message, 'error', { sticky: true });
+      if (ib.open) renderVoiceInbox();
+    }
+  }
+
+  function askVoiceDelete(id) {
+    const ib = voice.inbox; if (!ib.entries.some((x) => x.id === id)) return;
+    ib.deleteId = id; ib.deleteBusy = false; ib.editId = null; ib.editText = null; ib.sentId = null;
+    clearTimeout(ib.statusTimer); ib.status = ''; ib.statusTone = 'idle';
+    try { $$('audio', el.inboxList).forEach((a) => { try { a.pause(); } catch (_) {} }); } catch (_) {}
+    renderVoiceInbox();
+  }
+
+  function cancelVoiceDelete() {
+    const ib = voice.inbox; if (!ib.deleteId || ib.deleteBusy) return;
+    ib.deleteId = null; renderVoiceInbox();
+  }
+
+  async function confirmVoiceDelete() {
+    const ib = voice.inbox;
+    if (!ib.deleteId || ib.deleteBusy) return;
+    const id = ib.deleteId; const entry = ib.entries.find((x) => x.id === id);
+    ib.deleteBusy = true; renderVoiceInbox();
+    let ok = false, message = '';
+    try {
+      const res = await fetch('/api/voice/inbox/delete', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ id }),
+      });
+      if (res.status === 401) { window.location.reload(); return; }
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok) {
+        ib.entries = ib.entries.filter((x) => x.id !== id);
+        ib.deleteId = null; ib.deleteBusy = false; ok = true;
+        if (entry) { bumpVoiceCounts(entry.speaker || 'you', -1); scheduleVoiceCountsRefresh(); }
+        if (ib.sentId === id) ib.sentId = null;
+      } else message = voiceErrorCopy((data && data.error) || ('http_' + res.status));
+    } catch (_) { message = '网络中断了，这条记录没有被删除。'; }
+    if (ok) { setVoiceInboxStatus(entry && entry.audio ? '已删除这条想法和它的原始录音。' : '已删除这条想法。', 'ok'); renderVoiceInbox(); }
+    else { ib.deleteBusy = false; setVoiceInboxStatus('没有删除：' + message, 'error', { sticky: true }); if (ib.open) renderVoiceInbox(); }
+  }
+
+  async function sendVoiceInboxEntry(id) {
+    const ib = voice.inbox;
+    if (ib.sendId || ib.editBusy || ib.deleteBusy) return;
+    const e = ib.entries.find((x) => x.id === id);
+    if (!e || e.speaker === 'claude') return;
+    if (voice.call) { setVoiceInboxStatus('正在通话中，先挂断再从收件箱发送。', 'warn'); return; }
+    const target = inboxSendTarget();
+    if (!target.ok) { setVoiceInboxStatus('先在左侧打开一个可以发送指令的会话，再把这条想法发给 Claude。', 'warn'); return; }
+    const conv = target.conv, key = target.key;
+    const endpoint = callEndpoint(conv);
+    if (!endpoint) { setVoiceInboxStatus('这种会话不能发送指令。', 'warn'); return; }
+    ib.sendId = id; ib.sentId = null; clearTimeout(ib.statusTimer); ib.status = ''; ib.statusTone = 'idle';
+    try { $$('audio', el.inboxList).forEach((a) => { try { a.pause(); } catch (_) {} }); } catch (_) {}
+    renderVoiceInbox();
+    let ok = false, message = '';
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Claude-Desk': 'send' },
+        body: JSON.stringify({ message: e.text }),
+      });
+      if (res.status === 401) { window.location.reload(); return; }
+      let data = null; try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.outbox) {
+        ok = true; ib.sendId = null; ib.sentId = id;
+        if (state.selectedKey === key && state.conv === conv) {
+          state.notices.delete(key);
+          updateOutbox(key, data.outbox);
+          clearTimeout(poll.finalTimer);
+          schedulePoll(450);
+        }
+      } else {
+        const code = (data && data.error) || ('http_' + res.status);
+        message = sendErrorCopy(code);
+      }
+    } catch (_) { message = '网络中断了，这条想法还在收件箱里，可以稍后再发。'; }
+    ib.sendId = null;
+    if (ok) {
+      setVoiceInboxStatus(`已把这条想法发进「${target.title}」。`, 'ok');
+      if (ib.open) renderVoiceInbox();
+    } else {
+      setVoiceInboxStatus('没有发出去：' + message, 'error', { sticky: true });
+      if (ib.open) renderVoiceInbox();
+    }
+  }
+
+  function exportVoiceInboxMarkdown() {
+    const ib = voice.inbox;
+    const list = inboxFilteredEntries();
+    if (!list.length) { setVoiceInboxStatus('当前列表里还没有可以导出的记录。', 'warn'); return; }
+    const ascending = list.slice().sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+    const title = ib.filter === 'mine' ? '我的想法' : '全部记录（含 Claude 回复）';
+    const lines = [`# 想法收件箱 · ${title}`, '', `> 导出时间：${formatAbsolute(Date.now())}　共 ${ascending.length} 条　来自 Claude Desk · 文字与录音只保存在本机`, ''];
+    for (const e of ascending) {
+      const who = e.speaker === 'claude' ? 'Claude' : e.speaker === 'note' ? '备注' : '我';
+      const src = inboxSourceLabel(e);
+      lines.push(`## ${formatAbsolute(e.at)} · ${who}${src && e.speaker !== 'claude' ? ' · ' + src : ''}`, '');
+      if (e.session && (e.session.title || e.session.key)) lines.push(`- 会话：${e.session.title || e.session.key}`);
+      if (e.audio) lines.push(`- 原始录音：有${formatVoiceDuration(e.durationMs) ? `（${formatVoiceDuration(e.durationMs)}）` : ''}`);
+      if (e.editedAt) lines.push('- 标注：后来编辑过');
+      lines.push('', String(e.text || ''), '', '---', '');
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+    const a = document.createElement('a');
+    a.href = url; a.download = `claude-desk-ideas-${stamp}.md`; a.rel = 'noopener'; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
+    setVoiceInboxStatus(`已导出 ${ascending.length} 条记录为 Markdown 文件。`, 'ok');
+  }
+
+  function onVoiceInboxListClick(e) {
+    const btn = e.target.closest('[data-inbox-action]');
+    if (!btn || btn.disabled) return;
+    const action = btn.dataset.inboxAction, id = btn.dataset.id || null;
+    if (action === 'retry') refreshVoiceInbox().catch(() => {});
+    else if (action === 'send') sendVoiceInboxEntry(id).catch(() => {});
+    else if (action === 'edit') beginVoiceEdit(id);
+    else if (action === 'cancel-edit') cancelVoiceEdit();
+    else if (action === 'save-edit') saveVoiceEdit().catch(() => {});
+    else if (action === 'delete-ask') askVoiceDelete(id);
+    else if (action === 'delete-no') cancelVoiceDelete();
+    else if (action === 'delete-yes') confirmVoiceDelete().catch(() => {});
+  }
+
+  function bindVoiceEvents() {
+    if (!el.voiceMicBtn || !el.inboxBtn) return;
+    el.voiceMicBtn.addEventListener('click', () => { if (voice.dict.active || voice.dict.starting) stopDictation(); else startDictation().catch(() => {}); });
+    el.voiceCallBtn.addEventListener('click', startVoiceCall);
+    el.inboxBtn.addEventListener('click', openVoiceInbox);
+    el.inboxClose.addEventListener('click', closeVoiceInbox);
+    el.inboxModal.addEventListener('click', (e) => { if (e.target.closest('[data-inbox-close]')) closeVoiceInbox(); });
+    el.inboxTabMine.addEventListener('click', () => setVoiceInboxFilter('mine'));
+    el.inboxTabAll.addEventListener('click', () => setVoiceInboxFilter('all'));
+    el.inboxExportBtn.addEventListener('click', exportVoiceInboxMarkdown);
+    el.inboxNoteForm.addEventListener('submit', (e) => { e.preventDefault(); submitVoiceInboxNote().catch(() => {}); });
+    el.inboxNoteInput.addEventListener('input', () => { const ib = voice.inbox; if (ib.status && (ib.statusTone === 'error' || ib.statusTone === 'warn')) { clearTimeout(ib.statusTimer); ib.status = ''; ib.statusTone = 'idle'; paintVoiceInboxStatus(); } });
+    el.inboxList.addEventListener('click', onVoiceInboxListClick);
+    el.inboxList.addEventListener('input', (e) => { const t = e.target; if (t && t.classList && t.classList.contains('inbox-edit')) voice.inbox.editText = t.value; });
+    el.inboxList.addEventListener('keydown', (e) => {
+      const t = e.target;
+      if (!t || !t.classList || !t.classList.contains('inbox-edit')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); saveVoiceEdit().catch(() => {}); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!voice.inbox.editBusy) cancelVoiceEdit(); }
+    });
+    el.callMinBtn.addEventListener('click', minimizeVoiceCall);
+    el.callBackdrop.addEventListener('click', minimizeVoiceCall);
+    el.callPillOpen.addEventListener('click', openVoiceCallLayer);
+    el.callPillEnd.addEventListener('click', () => endVoiceCall());
+    el.callEnd.addEventListener('click', () => endVoiceCall());
+    el.callInterrupt.addEventListener('click', interruptVoiceSpeech);
+    el.callRetry.addEventListener('click', retryVoiceCall);
+    el.callOpenInbox.addEventListener('click', () => { openVoiceInbox(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (voice.inbox.open) { e.preventDefault(); closeVoiceInbox(); return; }
+      if (voice.call && el.callLayer && !el.callLayer.hidden) { e.preventDefault(); minimizeVoiceCall(); }
+    });
+  }
+
+  function initVoice() {
+    if (!el.inboxBtn) return;
+    bindVoiceEvents();
+    paintVoiceBadge();
+    loadVoiceStatus().catch(() => {});
+  }
+
+  // Leaving or reloading the page must release the microphone and stop any local playback.
+  function shutdownVoiceOnUnload() {
+    try { if (voice.dict.active || voice.dict.starting) stopDictation({ silent: true }); } catch (_) {}
+    try { if (voice.call) endVoiceCall({ quiet: true }); } catch (_) {}
+    try { clearVoiceAudioElement(); } catch (_) {}
+    clearTimeout(voice.countsTimer); clearTimeout(voice.inboxReloadTimer);
+  }
+
   // ───────────────────────────── wiring ─────────────────────────────
   function cacheElements() {
     const ids = ['app', 'sidebar', 'collapseBtn', 'expandBtn', 'menuBtn', 'sideCloseBtn', 'scrim', 'brandHome', 'sourceTabs', 'search', 'searchClear', 'searchKbd', 'listSummary', 'listLive', 'sessionScroll', 'sessionList', 'winSync', 'themeBtn', 'themeLabel', 'refreshBtn', 'logoutBtn', 'topThemeBtn', 'copyLinkBtn', 'themeColor', 'main', 'topbar', 'crumbs', 'liveChip', 'stage', 'boot', 'fatal', 'fatalText', 'fatalRetry', 'reader', 'convHeader', 'transcript', 'transcriptEnd', 'newContentBtn', 'toBottomBtn', 'toBottomNew', 'toasts', 'lightbox', 'lightboxClose', 'lightboxImg', 'lightboxCap', 'composerDock', 'askPanel', 'queueBox', 'composer', 'composerInput', 'composerSend', 'composerStatus', 'composerCount', 'draftSaved', 'attentionBadge', 'attentionBadgeText', 'newWindowBtn', 'topNewBtn', 'newWindowModal', 'newWindowClose', 'nwCancel', 'nwCreate', 'nwCwd', 'nwHint', 'nwError', 'nwMachineMac', 'nwMachineWin', 'nwMacBadge', 'nwMacNote', 'nwWinBadge', 'nwWinNote', 'nwKindsWrap', 'nwKinds',
       'renameModal', 'renameClose', 'renameForm', 'renameLead', 'renameInput', 'renameHint', 'renameCount', 'renameReset', 'renameError', 'renameCancel', 'renameSave', 'renameSaveLabel',
       'rowMenuModal', 'rowMenuDismiss', 'rowMenuName', 'rowMenuMeta', 'rowMenuRename', 'rowMenuCloseWin', 'rowMenuCloseNote', 'rowMenuNote',
-      'closeModal', 'closeDismiss', 'closeLead', 'closeTargetName', 'closeTargetMeta', 'closeError', 'closeCancel', 'closeConfirm', 'closeConfirmLabel'];
+      'closeModal', 'closeDismiss', 'closeLead', 'closeTargetName', 'closeTargetMeta', 'closeError', 'closeCancel', 'closeConfirm', 'closeConfirmLabel',
+      'inboxBtn', 'inboxCount', 'voiceMicBtn', 'voiceCallBtn', 'dictationStatus', 'composerFoot',
+      'callLayer', 'callBackdrop', 'callCard', 'callTitle', 'callTarget', 'callMinBtn', 'callOrb', 'callStatus', 'callDetail', 'callCaptions', 'callInterrupt', 'callRetry', 'callEnd', 'callEndLabel', 'callOpenInbox', 'callPill', 'callPillOpen', 'callPillDot', 'callPillTitle', 'callPillSub', 'callPillEnd',
+      'inboxModal', 'inboxClose', 'inboxTabMine', 'inboxTabAll', 'inboxMineCount', 'inboxAllCount', 'inboxExportBtn', 'inboxNoteForm', 'inboxNoteInput', 'inboxNoteAdd', 'inboxStatus', 'inboxList', 'inboxFoot'];
     for (const id of ids) el[id] = document.getElementById(id);
   }
   function bindEvents() {
@@ -2521,7 +4123,7 @@
         drainMissedAlerts();
       }
     });
-    window.addEventListener('pagehide', () => { flushDraftsNow(); });
+    window.addEventListener('pagehide', () => { flushDraftsNow(); shutdownVoiceOnUnload(); });
     if (el.attentionBadge) el.attentionBadge.addEventListener('click', onAttentionClick);
     document.addEventListener('keydown', (e) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -2536,7 +4138,7 @@
         if (!el.lightbox.hidden) { closeLightbox(); return; }
         if (el.app.classList.contains('sidebar-open')) { closeSidebarMobile(); return; }
       }
-      if (e.key === '/' && !mod && !e.altKey && el.lightbox.hidden && el.newWindowModal.hidden && el.renameModal.hidden && el.closeModal.hidden && el.rowMenuModal.hidden) {
+      if (e.key === '/' && !mod && !e.altKey && el.lightbox.hidden && el.newWindowModal.hidden && el.renameModal.hidden && el.closeModal.hidden && el.rowMenuModal.hidden && el.inboxModal.hidden && !voice.call) {
         const a = document.activeElement; const typing = a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
         if (!typing) { e.preventDefault(); el.search.focus(); }
       }

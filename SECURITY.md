@@ -36,8 +36,9 @@ faith. There is no bug bounty.
 
 **Assets.** The passcode and its scrypt hash, `sessionSecret`, `remoteCookie`,
 the relay tokens (`RELAY_TOKEN`, `WIN_RELAY_TOKEN`), the transcripts and media
-cached under `data/`, and — most importantly — the ability to type into an
-interactive coding agent that can run commands and modify files.
+cached under `data/`, the voice recordings, transcripts, inbox journal and
+speech cache under `data/voice/`, and — most importantly — the ability to type
+into an interactive coding agent that can run commands and modify files.
 
 **Trust boundaries.**
 
@@ -61,6 +62,20 @@ request. It does not persist prompts, responses, cookies or tokens. Cloudflare
 as the platform operator can in principle observe traffic and connection
 metadata under its own policies; the project cannot change that. Do not use it
 for data you are unwilling to send through Cloudflare.
+
+**Voice boundary.** Microphones are captured only by the browser page and
+only for this origin (`Permissions-Policy: microphone=(self)`). Recordings are
+uploaded to the local server as raw audio for local whisper.cpp processing;
+nothing is sent to a third-party speech service. When you use the relay, the
+audio is forwarded through Cloudflare in memory like any other request.
+Speech-to-text output is untrusted text: it is shown as text, sent only after
+you trigger the action, and never executed. The voice APIs require the same
+session cookie as the rest of the console; write calls also require the
+`X-Claude-Desk` header and a JSON or audio content type. Recordings are served
+with `Cache-Control: private, no-store` so deleted audio is not replayed from a
+browser cache. `config/voice.json` is local configuration and is ignored by
+git. Without the optional local tools, the voice routes report themselves as
+unavailable and the rest of the console is unchanged.
 
 **Public metadata.** `GET /__desk_relay/status` and `/__desk_relay/health` on
 the Worker are intentionally unauthenticated. They reveal whether each role is

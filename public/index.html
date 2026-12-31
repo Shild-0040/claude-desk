@@ -15,6 +15,7 @@
   <script src="/vendor/purify.min.js" defer></script>
   <script src="/vendor/highlight.min.js" defer></script>
   <script src="/assets/desk-logic.js" defer></script>
+  <script src="/assets/voice-logic.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -107,6 +108,10 @@
           </div>
         </div>
         <div class="top-right">
+          <button type="button" class="top-voice-btn" id="inboxBtn" aria-label="想法收件箱" aria-haspopup="dialog" aria-controls="inboxModal" title="想法收件箱：语音记下的每一句话都在这里">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.3 4.2h9.2a1.6 1.6 0 0 1 1.6 1.6v12.4a1.6 1.6 0 0 1-1.6 1.6H9.3a1.6 1.6 0 0 1-1.6-1.6V5.8a1.6 1.6 0 0 1 1.6-1.6ZM9.3 8h6.2M9.3 11.4h6.2M9.3 14.8h3.6"/><rect x="3.4" y="9.4" width="2.6" height="5.2" rx="1.3"/></svg>
+            <span class="tv-label">想法</span><i class="tv-count" id="inboxCount" hidden>0</i>
+          </button>
           <button type="button" class="top-new-btn" id="topNewBtn" aria-haspopup="dialog" aria-controls="newWindowModal" title="新开会话">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新会话</span>
           </button>
@@ -159,13 +164,22 @@
         <form class="composer" id="composer" novalidate autocomplete="off">
           <div class="composer-box">
             <textarea class="composer-input" id="composerInput" rows="1" placeholder="给这台 Mac 上的 Claude 发指令…" aria-label="给 Claude 的指令" aria-describedby="composerStatus" enterkeyhint="enter" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <button type="button" class="voice-btn mic-btn" id="voiceMicBtn" aria-label="语音输入" aria-pressed="false" title="语音输入：点一下开始说，再点一下结束">
+              <svg class="vb-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.4" width="6" height="10.6" rx="3"/><path d="M5.8 11.3a6.2 6.2 0 0 0 12.4 0M12 17.5v3.1M8.8 20.6h6.4"/></svg>
+              <svg class="vb-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4"/></svg>
+              <span class="vb-spin" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="voice-btn call-btn" id="voiceCallBtn" aria-label="和 Claude 通话" title="实时语音通话：免提和 Claude 交谈，说的每句话都会记进想法收件箱">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.1 4.4h2.3l1.3 3.4-1.6 1.2a10.4 10.4 0 0 0 4.9 4.9l1.2-1.6 3.4 1.3v2.3a1.7 1.7 0 0 1-1.8 1.7A13.9 13.9 0 0 1 5.4 6.2a1.7 1.7 0 0 1 1.7-1.8Z"/></svg>
+            </button>
             <button type="submit" class="send-btn" id="composerSend" aria-label="发送指令" title="发送指令" disabled>
               <svg class="send-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.2 10.8 12 5l5.8 5.8"/></svg>
               <span class="send-spinner" aria-hidden="true"></span>
             </button>
           </div>
-          <div class="composer-foot">
+          <div class="composer-foot" id="composerFoot">
             <p class="composer-status" id="composerStatus" role="status" aria-live="polite" data-tone="idle"></p>
+            <span class="dictation-status" id="dictationStatus" role="status" aria-live="polite" hidden></span>
             <span class="draft-saved" id="draftSaved" role="status" aria-live="polite" hidden></span>
             <span class="composer-count" id="composerCount" hidden></span>
           </div>
@@ -298,6 +312,81 @@
         <button type="button" class="nw-cancel" id="closeCancel">保留窗口</button>
         <button type="button" class="nw-create close-confirm" id="closeConfirm"><span class="close-confirm-label" id="closeConfirmLabel">确认关闭窗口</span><span class="nw-create-spin" aria-hidden="true"></span></button>
       </div>
+    </div>
+  </div>
+
+  <!-- Hands-free voice call with the selected Claude session -->
+  <div class="call-layer" id="callLayer" role="dialog" aria-modal="true" aria-labelledby="callTitle" hidden>
+    <div class="call-backdrop" id="callBackdrop"></div>
+    <div class="call-card" id="callCard" role="document" tabindex="-1">
+      <div class="call-head">
+        <div class="call-who">
+          <span class="call-kicker"><i aria-hidden="true"></i>实时语音通话</span>
+          <h2 id="callTitle">和 Claude 说话</h2>
+          <p class="call-target" id="callTarget"></p>
+        </div>
+        <button type="button" class="call-min" id="callMinBtn" aria-label="收起通话面板，通话继续" title="收起面板，回到屏幕（通话继续）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>
+        </button>
+      </div>
+      <div class="call-stage">
+        <div class="call-orb" id="callOrb" data-state="starting" aria-hidden="true">
+          <span class="orb-ring r1"></span><span class="orb-ring r2"></span><span class="orb-ring r3"></span>
+          <span class="orb-core"><svg class="orb-mic" viewBox="0 0 24 24"><rect x="9" y="3.4" width="6" height="10.6" rx="3"/><path d="M5.8 11.3a6.2 6.2 0 0 0 12.4 0M12 17.5v3.1M8.8 20.6h6.4"/></svg><svg class="orb-spin" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></svg></span>
+        </div>
+        <div class="call-copy">
+          <p class="call-status" id="callStatus" role="status" aria-live="polite">正在准备…</p>
+          <p class="call-detail" id="callDetail"></p>
+        </div>
+      </div>
+      <div class="call-captions" id="callCaptions" aria-live="polite"></div>
+      <div class="call-controls">
+        <button type="button" class="call-round call-interrupt" id="callInterrupt" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4"/></svg><span>打断朗读</span>
+        </button>
+        <button type="button" class="call-retry" id="callRetry" hidden>继续通话</button>
+        <button type="button" class="call-end" id="callEnd">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 14.3c4.4-4 11.2-4 15.6 0l-2.3 2.8-3.1-1.6v-1.9a11.7 11.7 0 0 0-4.8 0v1.9l-3.1 1.6-2.3-2.8Z"/></svg><span id="callEndLabel">挂断</span>
+        </button>
+      </div>
+      <p class="call-note">录音和文字只保存在这台 Mac 上，自动写入<button type="button" class="call-link" id="callOpenInbox">想法收件箱</button>。</p>
+    </div>
+  </div>
+  <div class="call-pill" id="callPill" role="group" aria-label="正在通话" hidden>
+    <button type="button" class="pill-main" id="callPillOpen" aria-label="回到通话面板">
+      <span class="pill-dot" id="callPillDot" aria-hidden="true"></span>
+      <span class="pill-copy"><strong id="callPillTitle">正在听你说…</strong><small id="callPillSub">和 Claude 通话中</small></span>
+      <span class="pill-open" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
+    <button type="button" class="pill-end" id="callPillEnd" aria-label="挂断通话" title="挂断">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 14.3c4.4-4 11.2-4 15.6 0l-2.3 2.8-3.1-1.6v-1.9a11.7 11.7 0 0 0-4.8 0v1.9l-3.1 1.6-2.3-2.8Z"/></svg>
+    </button>
+  </div>
+
+  <!-- Idea inbox: every spoken thought, its recording and Claude's replies -->
+  <div class="modal inbox-modal" id="inboxModal" role="dialog" aria-modal="true" aria-labelledby="inboxTitle" aria-describedby="inboxLead" hidden>
+    <div class="modal-backdrop" data-inbox-close></div>
+    <div class="modal-card inbox-card" role="document">
+      <button type="button" class="modal-close" id="inboxClose" aria-label="关闭想法收件箱">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="nw-overline"><i></i>VOICE NOTES</div>
+      <h2 id="inboxTitle">想法收件箱</h2>
+      <p class="inbox-lead" id="inboxLead">对着麦克风说过的每一句话都在这里，原文和录音只留在这台 Mac 上。</p>
+      <div class="inbox-tools">
+        <div class="inbox-tabs" role="tablist" aria-label="筛选记录">
+          <button type="button" class="inbox-tab is-active" id="inboxTabMine" data-inbox-filter="mine" role="tab" aria-selected="true">我的想法 <span id="inboxMineCount">0</span></button>
+          <button type="button" class="inbox-tab" id="inboxTabAll" data-inbox-filter="all" role="tab" aria-selected="false">全部（含 Claude 回复） <span id="inboxAllCount">0</span></button>
+        </div>
+        <button type="button" class="inbox-export-btn" id="inboxExportBtn" title="把当前列表导出为 Markdown 文件">导出 Markdown</button>
+      </div>
+      <form class="inbox-note-form" id="inboxNoteForm" novalidate autocomplete="off">
+        <input class="inbox-note-input" id="inboxNoteInput" type="text" placeholder="也可以直接打字记一条想法…" aria-label="手动记一条想法" maxlength="20000" enterkeyhint="done" autocomplete="off">
+        <button type="submit" class="inbox-note-add" id="inboxNoteAdd">记下</button>
+      </form>
+      <p class="inbox-status" id="inboxStatus" role="status" aria-live="polite"></p>
+      <div class="inbox-list" id="inboxList"></div>
+      <p class="inbox-foot" id="inboxFoot"></p>
     </div>
   </div>
 

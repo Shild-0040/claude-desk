@@ -1,6 +1,6 @@
 {
   "name": "claude-desk",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Self-hosted web console for steering live Claude Code and DeepSeek Harness terminal windows on macOS and Windows from your phone, with a fixed-address Cloudflare Worker relay.",
   "type": "module",
   "scripts": {

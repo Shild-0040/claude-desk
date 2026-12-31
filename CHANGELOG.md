@@ -6,6 +6,84 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-31
+
+A voice pass. Claude Desk could already watch and steer Claude Code windows
+from a phone; now you can also speak to them. The whole speech path is
+optional and local to the Mac: no speech provider, no new dependency and no
+new service to deploy.
+
+### Added
+
+- **Dictation.** A microphone button beside the composer records a sentence in
+  the browser, sends the WAV to the Mac and inserts the recognised text at the
+  cursor. It is ordinary editable draft text and is not stored in the inbox.
+- **Hands-free calls.** A telephone button opens a call with the selected,
+  writable, idle Claude Code session. Speech is cut at natural pauses with an
+  energy endpointer, transcribed by whisper.cpp, sent through the existing
+  message queue, and Claude's new reply is read aloud by macOS `say`. You can
+  interrupt playback, minimize to a live status bar above the composer, retry a
+  failed upload of just that sentence, and recover from a blocked playback.
+  When Claude asks a multiple-choice question the options are read out and an
+  unambiguous spoken label, number or "skip" answers it through the same answer
+  endpoint as the buttons.
+- **Idea inbox.** An append-only JSONL journal (`src/voice-inbox.mjs`) in
+  `data/voice/` keeps every sentence you said, its original recording, time,
+  session and call id, plus Claude's replies. The inbox dialog lists records
+  newest first, shows which call and session each came from, plays back
+  recordings, supports editing, deleting (with confirmation; the audio file is
+  removed too), manual notes and Markdown export, and can send a saved idea
+  into the currently open session. The tab counts and the badge in the top bar
+  show how many thoughts you have recorded.
+- **Local engines (`src/voice.mjs`, `src/voice-setup.mjs`).** `whisper-cli`
+  with a ggml model and `ffmpeg` handle recognition; `say` synthesises replies
+  with a small content-addressed WAV cache. The status check reports which
+  executable or model is missing without failing startup. Replies are tidied
+  for listening: fenced code and Markdown marks are not read aloud, and only
+  the opening of a very long reply is spoken before a note that the rest is on
+  screen.
+- **Browser capture (`public/assets/voice-logic.js`,
+  `public/assets/voice-pcm-worklet.js`).** An AudioWorklet captures PCM,
+  resamples to 16 kHz and encodes WAV; a ScriptProcessor path is kept for
+  browsers without AudioWorklet. The resampler, VAD, choice matcher and reply
+  extractor are pure functions covered by unit tests. Capture startup is
+  bounded and a watchdog reports a microphone that opens but delivers no audio.
+- **Endpoints.** `POST /api/voice/transcribe` (raw audio, `X-Claude-Desk:
+  voice`, idempotent per entry id), `POST /api/voice/speak` (streams WAV),
+  `GET /api/voice/status`, `GET /api/voice/inbox`, `GET|HEAD
+  /api/voice/audio/<id>`, and `POST /api/voice/inbox/{add,edit,delete}`. All
+  require the normal session; write routes also require JSON and the custom
+  header. Audio responses are `private, no-store`, so a deleted recording
+  cannot be replayed from browser cache.
+- **Configuration.** Optional `config/voice.json` (git-ignored) or environment
+  variables `CD_VOICE_DISABLED`, `CD_WHISPER_BIN`, `CD_FFMPEG_BIN`,
+  `CD_VOICE_MODEL`, `CD_VOICE_MODEL_DIR`, `CD_VOICE_TTS`, `CD_SAY_BIN` and
+  `CD_VOICE_DIR`. README (both languages) documents installation, privacy and
+  limits.
+- **Tests.** `test/voice.test.mjs` and `test/voice-logic.test.mjs` add 22
+  tests (195 total), covering config clamping, cleanup and choice matching,
+  resampling/VAD, upload validation and idempotency, inbox CRUD, speech cache
+  and truncation, unavailable engines and route auth.
+
+### Changed
+
+- The Content-Security-Policy allows `media-src 'self' blob: data:` for
+  reply playback and `Permissions-Policy` is `microphone=(self)` (camera and
+  geolocation stay off).
+- The default accepted recording is 384 KiB, enough for the 12-second
+  utterance limit and within the bundled relay's 512 KiB request limit.
+
+### Compatibility
+
+- Voice is additive. Without `whisper-cli`, a model and `ffmpeg`, or without
+  the optional tools at all, the server starts as before and the voice buttons
+  explain what is unavailable. Existing transcripts, drafts, outbox jobs,
+  relay protocol and connector are unchanged.
+- Audio is forwarded by the existing relay as a raw request body; no Worker
+  or connector upgrade is needed for the default settings. Moving audio out of
+  the browser's secure context is not attempted: the one-time sound used to
+  unlock mobile playback is generated locally and never sent.
+
 ## [1.3.0] - 2026-12-31
 
 A cold-start pass. The first launch on a large transcript corpus used to parse
@@ -216,7 +294,8 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Shild-0040/claude-desk/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Shild-0040/claude-desk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...v1.1.0

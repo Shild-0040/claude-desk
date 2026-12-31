@@ -15,6 +15,9 @@ import { TitleStore } from './titles.mjs';
 import { createNativeBridge, nativeConfigFromEnv, createInProcessHttpInvoke } from './native-bridge.mjs';
 import { encodeJson } from './wire.mjs';
 import { PollDeltaTracker } from './poll-delta.mjs';
+import crypto from 'node:crypto';
+import { VoiceError } from './voice.mjs';
+import { createVoice } from './voice-setup.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const MIME = {
@@ -24,7 +27,7 @@ const MIME = {
 };
 // Optional Windows bridge. Override with CW_BASE_URL or config.secrets.remoteBaseUrl.
 export const DEFAULT_REMOTE = 'http://127.0.0.1:8000';
-const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 class HttpError extends Error { constructor(status, code, extra = {}) { super(code); this.status = status; this.code = code; this.extra = extra; } }
 
@@ -32,7 +35,8 @@ function baseHeaders(res, isHtml = false) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // The microphone is only for the voice features on this origin; camera and location stay off.
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   if (isHtml) res.setHeader('Content-Security-Policy', CSP);
 }
 
@@ -67,6 +71,26 @@ async function readJson(req, limit = 16 * 1024) {
   });
 }
 
+/** Read a raw binary request body (voice recordings) up to `limit` bytes. */
+async function readBody(req, limit, code = 'body_too_large') {
+  return new Promise((resolve, reject) => {
+    let size = 0; let done = false; const chunks = [];
+    req.on('data', c => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) {
+        done = true; chunks.length = 0;
+        reject(new HttpError(413, code, { close: true }));
+        req.resume();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => { if (done) return; done = true; resolve(Buffer.concat(chunks)); });
+    req.on('error', (e) => { if (!done) { done = true; reject(e); } });
+  });
+}
+
 function parseFull(query) {
   const raw = query.get('full');
   if (!raw) return [];
@@ -93,6 +117,7 @@ export function normalizeRequestedCwd(raw, home = os.homedir()) {
 export async function createDesk({
   root = ROOT, secrets, vault, remote, outbox: runner, remoteBaseUrl = DEFAULT_REMOTE, remotePollMs = 8000,
   projectsDir, registryDir, assetsDir, cacheDir, terminalHost: host, titleFile = null, native = null,
+  voice = null, voiceConfig = null, voiceDir = null,
 } = {}) {
   if (!secrets?.passHash || !secrets?.sessionSecret) throw new Error('Missing auth secrets');
   const dataDir = path.join(root, 'data');
@@ -100,6 +125,13 @@ export async function createDesk({
   cacheDir = cacheDir || path.join(dataDir, 'cache');
   // Owner-chosen display names live in our own private data dir, never in Claude Code's files.
   const titles = new TitleStore({ file: titleFile || path.join(dataDir, 'titles.json') });
+  // Voice: local whisper.cpp transcription, macOS `say` replies and a private idea inbox.
+  // Tests can inject a ready service (or `false` to model a machine without voice support).
+  const voiceLog = msg => console.error(`[claude-desk] ${msg}`);
+  const voiceStore = voiceDir || process.env.CD_VOICE_DIR || path.join(path.dirname(cacheDir), 'voice');
+  if (voice === null) voice = createVoice({ root, dataDir, voiceDir: voiceStore, config: voiceConfig, logger: voiceLog });
+  else if (voice === false) voice = createVoice({ root, dataDir, voiceDir: voiceStore, config: { enabled: false }, logger: voiceLog });
+  const voiceInbox = voice.inbox;
   if (!vault) {
     const ccVault = new LocalVault({
       projectsDir, registryDir, cacheDir: path.join(cacheDir, 'local'), assetsDir,
@@ -244,6 +276,81 @@ export async function createDesk({
     } catch { /* snapshot is only an offline convenience */ }
   };
 
+  // ───────────────────────────── voice ─────────────────────────────
+  const VOICE_AUDIO_EXT = new Map([
+    ['audio/wav', '.wav'], ['audio/x-wav', '.wav'], ['audio/wave', '.wav'],
+    ['audio/webm', '.webm'], ['audio/ogg', '.ogg'], ['audio/mp4', '.m4a'], ['audio/m4a', '.m4a'], ['audio/x-m4a', '.m4a'], ['audio/mpeg', '.mp3'], ['audio/mp3', '.mp3'],
+  ]);
+  const asHttp = (e) => { if (e instanceof VoiceError) throw new HttpError(e.status, e.code, e.extra); throw e; };
+  const voiceLimit = () => Number(voice?.config?.maxAudioBytes) || 384 * 1024;
+
+  const handleVoiceTranscribe = async (req, res, url) => {
+    if (req.headers['x-claude-desk'] !== 'voice') throw new HttpError(403, 'voice_header_required');
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!type.startsWith('audio/')) throw new HttpError(415, 'audio_required');
+    const buf = await readBody(req, voiceLimit(), 'audio_too_large');
+    if (!buf.length) throw new HttpError(400, 'empty_audio');
+    const idParam = url.searchParams.get('id');
+    if (idParam !== null && !/^v_[0-9a-f]{16}$/.test(idParam)) throw new HttpError(400, 'bad_voice_id');
+    // Retrying the same utterance (same id) must not transcribe or record it twice.
+    const existing = idParam ? voiceInbox.get(idParam) : null;
+    if (existing) return sendJson(req, res, 200, { ok: true, duplicate: true, saved: true, ...existing });
+    const ext = VOICE_AUDIO_EXT.get(type);
+    if (!ext) throw new HttpError(415, 'unsupported_audio_type');
+    const save = url.searchParams.get('save') !== '0';
+    const callRaw = url.searchParams.get('call');
+    const callId = typeof callRaw === 'string' && /^c_[0-9a-f]{8,24}$/.test(callRaw) ? callRaw : null;
+    const durRaw = Number(url.searchParams.get('dur'));
+    const durationMs = Number.isFinite(durRaw) && durRaw > 0 ? Math.min(durRaw, (Number(voice?.config?.maxAudioSeconds) || 15) * 1000 + 2000) : null;
+    const skey = url.searchParams.get('skey') || '';
+    const session = skey ? { key: skey.slice(0, 200), title: (url.searchParams.get('stitle') || '').slice(0, 200) } : null;
+    // Dictation is temporary text for the composer unless the caller explicitly asks to keep it.
+    const keep = save || url.searchParams.get('save') === '1';
+    const tmp = path.join(voiceInbox.tmpDir, `up-${process.pid}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+    fs.writeFileSync(tmp, buf, { mode: 0o600 });
+    let result;
+    try { result = await voice.transcribeFile(tmp, { ext }); }
+    catch (e) { asHttp(e); }
+    finally { try { fs.unlinkSync(tmp); } catch { /* moved or already gone */ } }
+    const text = result.text || '';
+    if (!text) return sendJson(req, res, 200, { ok: true, id: null, text: '', noSpeech: true, saved: false });
+    if (!keep) return sendJson(req, res, 200, { ok: true, id: null, text, noSpeech: false, saved: false });
+    const id = idParam || `v_${crypto.randomBytes(8).toString('hex')}`;
+    let audio;
+    try { audio = voiceInbox.saveAudio(id, ext, buf); } catch { throw new HttpError(500, 'voice_store_failed'); }
+    const added = voiceInbox.add({ id, text, speaker: 'you', source: callId ? 'call' : 'note', callId, session, audio, durationMs });
+    if (added.error) throw new HttpError(500, 'voice_store_failed');
+    return sendJson(req, res, 200, { ok: true, saved: true, noSpeech: false, duplicate: !!added.duplicate, ...added.entry });
+  };
+
+  const handleVoiceSpeak = async (req, res) => {
+    requireWriteHeaders(req);
+    const body = await readJson(req, 64 * 1024);
+    if (typeof body.text !== 'string' || !body.text.trim()) throw new HttpError(400, 'text_required');
+    let result;
+    try { result = await voice.speak(body.text, { voice: body.voice ?? null, rate: body.rate ?? null }); }
+    catch (e) { asHttp(e); }
+    let st; try { st = fs.statSync(result.file); } catch { throw new HttpError(500, 'tts_failed'); }
+    res.writeHead(200, {
+      'Content-Type': result.mime || 'audio/wav', 'Content-Length': st.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+      'X-Desk-Spoken-Chars': String(result.spokenChars ?? 0), 'X-Desk-Spoken-Truncated': result.truncated ? '1' : '0', 'X-Desk-Spoken-Original': String(result.originalChars ?? 0),
+    });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(result.file).pipe(res);
+  };
+
+  const voiceInboxJson = async (req, fn) => {
+    requireWriteHeaders(req);
+    const body = await readJson(req, 480 * 1024);
+    return fn(body);
+  };
+  const voiceInboxError = (code) => {
+    if (code === 'not_found') throw new HttpError(404, 'not_found');
+    if (code === 'empty_text') throw new HttpError(400, 'empty_text');
+    if (code === 'bad_id' || code === 'bad_speaker' || code === 'bad_audio') throw new HttpError(400, code);
+    throw new HttpError(500, 'voice_store_failed');
+  };
+
   const handler = async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const p = url.pathname;
@@ -276,6 +383,30 @@ export async function createDesk({
         if (!['GET', 'HEAD', 'POST'].includes(m)) throw new HttpError(405, 'method_not_allowed');
         requireAuth(req);
         if (m === 'POST') {
+          // Voice routes: raw audio upload and JSON control calls have their own content rules.
+          if (p === '/api/voice/transcribe') return await handleVoiceTranscribe(req, res, url);
+          if (p === '/api/voice/speak') return await handleVoiceSpeak(req, res);
+          if (p === '/api/voice/inbox/add') return await voiceInboxJson(req, (body) => {
+            const speaker = body.speaker === undefined ? 'you' : body.speaker;
+            const added = voiceInbox.add({
+              id: body.id ?? null, text: body.text, speaker,
+              source: typeof body.source === 'string' && body.source ? body.source : (speaker === 'claude' ? 'reply' : 'manual'),
+              callId: body.callId ?? null, session: body.session ?? null,
+            });
+            if (added.error) voiceInboxError(added.error);
+            return sendJson(req, res, 200, { ok: true, entry: added.entry, duplicate: !!added.duplicate });
+          });
+          if (p === '/api/voice/inbox/edit') return await voiceInboxJson(req, (body) => {
+            const r = voiceInbox.edit(body.id, body.text);
+            if (r.error) voiceInboxError(r.error);
+            return sendJson(req, res, 200, { ok: true, entry: r.entry });
+          });
+          if (p === '/api/voice/inbox/delete') return await voiceInboxJson(req, (body) => {
+            const r = voiceInbox.delete(body.id);
+            if (r.error) voiceInboxError(r.error);
+            return sendJson(req, res, 200, { ok: true, id: r.id });
+          });
+          if (p.startsWith('/api/voice/')) throw new HttpError(405, 'method_not_allowed');
           // Authenticated write routes. Every other POST on /api remains 405.
           const send = /^\/api\/conversation\/mac\/([^/]+)\/messages$/.exec(p);
           const answerMac = /^\/api\/conversation\/mac\/([^/]+)\/answer$/.exec(p);
@@ -463,6 +594,28 @@ export async function createDesk({
           catch (e) { throwOutbox(e); }
         }
         if (p === '/api/windows/mac' || p === '/api/windows/win') throw new HttpError(405, 'method_not_allowed');
+        if (p === '/api/voice/status') return sendJson(req, res, 200, { ...voice.status(), inbox: voiceInbox.counts() });
+        if (p === '/api/voice/inbox') {
+          const speaker = url.searchParams.get('speaker');
+          if (speaker !== null && !['you', 'claude', 'note'].includes(speaker)) throw new HttpError(400, 'bad_speaker');
+          const callId = url.searchParams.get('call');
+          if (callId !== null && !/^c_[0-9a-f]{8,24}$/.test(callId)) throw new HttpError(400, 'bad_call');
+          const rawLimit = url.searchParams.get('limit');
+          const limit = rawLimit === null ? 1000 : Number(rawLimit);
+          if (!Number.isFinite(limit) || limit < 1) throw new HttpError(400, 'bad_limit');
+          return sendJson(req, res, 200, { ok: true, entries: voiceInbox.list({ limit, speaker: speaker || null, callId: callId || null }), total: voiceInbox.count });
+        }
+        const voiceAudioMatch = /^\/api\/voice\/audio\/(v_[0-9a-f]{16})$/.exec(p);
+        if (voiceAudioMatch) {
+          const asset = voiceInbox.audioFile(voiceAudioMatch[1]);
+          if (!asset) throw new HttpError(404, 'not_found');
+          let st; try { st = fs.statSync(asset.file); } catch { throw new HttpError(404, 'not_found'); }
+          // Deleted recordings must stop being served at once, including copies already cached by a phone browser.
+          res.writeHead(200, { 'Content-Type': asset.mime, 'Content-Length': st.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+          if (m === 'HEAD') return res.end();
+          return fs.createReadStream(asset.file).pipe(res);
+        }
+        if (p.startsWith('/api/voice/')) throw new HttpError(404, 'not_found');
         if (p === '/api/overview') {
           await vault.refresh();
           if (runner?.refreshWindows) { try { await runner.refreshWindows(); } catch {} }
@@ -668,6 +821,7 @@ export async function createDesk({
   });
   const close = async () => {
     try { await nativeBridge?.close(); } catch { /* native listener is best-effort on shutdown */ }
+    try { voice?.close?.(); } catch { /* voice children are best-effort on shutdown */ }
     runner?.shutdown?.();
     // Mirror the latest in-memory projections before exit; large live sessions
     // coalesce these cache writes during normal operation.
@@ -676,7 +830,7 @@ export async function createDesk({
     await new Promise((resolve) => server.close(() => resolve()));
     server.closeAllConnections?.();
   };
-  return { server, vault, remote, outbox: runner, titles, tokens, throttle, start, close, handler, native: nativeBridge, startNative };
+  return { server, vault, remote, outbox: runner, titles, tokens, throttle, start, close, handler, native: nativeBridge, startNative, voice };
 }
 
 const invalidSecrets = (detail) => Object.assign(new Error(`config/secrets.json ${detail}. Re-run "npm run setup -- --force" to create a valid file.`), { code: 'secrets_invalid' });

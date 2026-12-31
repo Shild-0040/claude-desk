@@ -4,6 +4,7 @@
 /config/relay-win.json
 /config/cloudflare-tunnel.json
 /config/app.json
+/config/voice.json
 /config/*.key
 /config/*.bak*
 /config/*.local.json
