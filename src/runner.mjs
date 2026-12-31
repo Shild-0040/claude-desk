@@ -40,6 +40,7 @@ export class MacOutbox {
     vault, host = null, remote = null, readyPollMs = 240, winPollMs = 420,
     timeoutMs = 30 * 60 * 1000, noChangeTimeoutMs = 12000, windowStartTimeoutMs = 20000,
     keepFinishedMs = 5 * 60 * 1000, maxConcurrent = 2, maxJobs = 200, dshDir = defaultDshDir(), stateFile = null,
+    windowRefreshTtlMs = 2500,
   } = {}) {
     if (!vault) throw new Error('MacOutbox requires a vault');
     this.vault = vault; this.host = host; this.remote = remote; this.dshDir = dshDir;
@@ -56,6 +57,11 @@ export class MacOutbox {
     this.stateFile = stateFile || null; // optional private JSON snapshot so queued work survives a backend restart
     this.persistError = null;
     this.restoredCount = 0;
+    // Listing the tmux server spawns a subprocess (~25 ms). Every phone poll asks for
+    // the window state, so the pane map is reused for a short window; actions that
+    // change windows refresh the host directly and never depend on this cache.
+    this.windowRefreshTtlMs = windowRefreshTtlMs;
+    this._windowsAt = 0;
     this._restorePersisted();
   }
 
@@ -173,9 +179,13 @@ export class MacOutbox {
     return true;
   }
 
-  /** Refresh which live Mac processes are managed windows and which own addressable Terminal tabs. */
-  async refreshWindows() {
-    if (this.host?.refresh) await this.host.refresh();
+  /** Refresh which live Mac processes are managed windows and which own addressable Terminal tabs.
+   *  `force` bypasses the short pane-map TTL when a caller needs an immediate process listing. */
+  async refreshWindows({ force = false } = {}) {
+    if (force || Date.now() - this._windowsAt >= this.windowRefreshTtlMs) {
+      if (this.host?.refresh) await this.host.refresh();
+      this._windowsAt = Date.now();
+    }
     if (!this.host?.refreshDirect) return;
     // Querying Terminal.app through AppleScript costs ~0.35 s. It is only needed
     // when there is a live registered process that the private tmux manager does

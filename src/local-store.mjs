@@ -7,15 +7,47 @@ import os from 'node:os';
 import { FORMAT_VERSION, rebuildTranscriptCursor } from './local.mjs';
 import { isAutoTitle, readableTitle } from './titles.mjs';
 
-function walkJsonl(dir, out = []) {
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walkJsonl(p, out);
-    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p);
+/**
+ * Recursive discovery of *.jsonl transcripts that remembers each directory's
+ * listing until the directory itself changes. A project folder can hold dozens
+ * of sessions, and re-reading every folder on every poll dominated the warm
+ * scan; a directory's mtime changes whenever an entry is added or removed, so
+ * the cached listing is reused and only the files themselves are re-stat'ed.
+ */
+class TranscriptWalker {
+  constructor(root) { this.root = root; this.dirs = new Map(); this.diagnostics = { listed: 0, reused: 0 }; }
+
+  list() {
+    const out = [];
+    this._walk(this.root, out);
+    return out;
   }
-  return out;
+
+  _walk(dir, out) {
+    let st;
+    try { st = fs.statSync(dir); } catch { this.dirs.delete(dir); return; }
+    const stamp = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
+    let entry = this.dirs.get(dir);
+    if (!entry || entry.stamp !== stamp) {
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { /* raced with a removal */ }
+      const files = [], subdirs = [];
+      for (const e of entries) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) subdirs.push(p);
+        else if (e.isFile() && e.name.endsWith('.jsonl')) files.push(p);
+      }
+      entry = { stamp, files, subdirs };
+      this.dirs.set(dir, entry);
+      this.diagnostics.listed++;
+    } else {
+      this.diagnostics.reused++;
+    }
+    for (const f of entry.files) out.push(f);
+    // Subdirectories are always visited (their own mtime decides whether they
+    // are re-listed), so a new transcript in an existing nested folder is seen.
+    for (const d of entry.subdirs) this._walk(d, out);
+  }
 }
 
 function atomicWrite(dest, data) {
@@ -50,6 +82,9 @@ export class LocalVault {
     this._lastScan = 0;
     this._registry = new Map();
     this._tails = new Map(); // id -> TranscriptCursor for append-only refresh
+    this._lazy = new Map(); // id -> { bodyPath, meta } : verified cache entry whose message body is read on first open
+    this._walker = new TranscriptWalker(this.projectsDir);
+    this._live = new Map(); // id -> memoised live metadata (see _applyLive)
     this.diagnostics = { rebuilt: 0, fromCache: 0, incremental: 0, tailBytesRead: 0, tailFallbacks: 0, failed: 0, persisted: 0, persistFailed: 0 };
   }
 
@@ -100,9 +135,10 @@ export class LocalVault {
   async _scan() {
     this._registry = this._readRegistry();
     const found = new Map();
-    for (const p of walkJsonl(this.projectsDir)) found.set(path.basename(p, '.jsonl'), p);
+    for (const p of this._walker.list()) found.set(path.basename(p, '.jsonl'), p);
     this.files = found;
-    for (const id of [...this.metas.keys()]) if (!found.has(id)) { this.metas.delete(id); this.convs.delete(id); this._tails.delete(id); this._forgetDirty(id); }
+    for (const id of [...this.metas.keys()]) if (!found.has(id)) { this.metas.delete(id); this.convs.delete(id); this._tails.delete(id); this._live.delete(id); this._lazy.delete(id); this._forgetDirty(id); }
+    for (const id of this._live.keys()) if (!this._base.has(id)) this._live.delete(id);
     for (const [id, file] of found) {
       let st;
       try { st = fs.statSync(file); } catch { continue; }
@@ -148,18 +184,39 @@ export class LocalVault {
       if (fs.existsSync(metaPath) && fs.existsSync(msgPath)) {
         const disk = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         if (disk.format === FORMAT_VERSION && disk.version === version) {
-          const body = JSON.parse(fs.readFileSync(msgPath, 'utf8'));
-          if (body.format === FORMAT_VERSION && Array.isArray(body.messages)) {
-            const base = { ...disk };
-            delete base.live; delete base.status; delete base.pid; delete base.name;
-            this.convs.set(id, { ...base, messages: body.messages });
-            this.diagnostics.fromCache++;
-            return disk;
-          }
+          // Metadata is enough to list a conversation. Reading and parsing every
+          // cached message body up front cost seconds on large histories; the body
+          // is verified and projected on first open instead. Its format marker and
+          // metadata version were written together as the commit record.
+          this.convs.delete(id);
+          this._lazy.set(id, { bodyPath: msgPath, meta: disk });
+          this.diagnostics.fromCache++;
+          return disk;
         }
       }
     } catch { /* corrupt cache → rebuild from source-of-truth transcript */ }
     return this._rebuild(id, file, st);
+  }
+
+  /** Materialise a cached conversation body on first use. Returns null if it is unreadable. */
+  _hydrate(id) {
+    const pending = this._lazy.get(id);
+    if (!pending) return null;
+    this._lazy.delete(id);
+    try {
+      const body = JSON.parse(fs.readFileSync(pending.bodyPath, 'utf8'));
+      if (body.format !== FORMAT_VERSION || !Array.isArray(body.messages)) throw new Error('cache_body_invalid');
+      const base = { ...pending.meta };
+      delete base.live; delete base.status; delete base.pid; delete base.name;
+      const conv = { ...base, messages: body.messages };
+      this.convs.set(id, conv);
+      return conv;
+    } catch {
+      // A damaged body is not trusted: rebuild from the authoritative transcript.
+      const file = this.files.get(id);
+      try { if (file) this._rebuild(id, file, fs.statSync(file)).catch(() => {}); } catch { /* file vanished */ }
+      return null;
+    }
   }
 
   _writeCache(id, messages, base) {
@@ -205,6 +262,7 @@ export class LocalVault {
       this._writeCache(id, conv.messages, base);
       this.diagnostics.persisted++;
     }
+    this._lazy.delete(id);
     this.convs.set(id, { ...conv, messages: conv.messages });
   }
 
@@ -227,8 +285,17 @@ export class LocalVault {
     }
   }
 
+  /**
+   * Project stored metadata plus the live registry state. The result is cached
+   * per (base object, registry fields) so an unchanged conversation keeps the
+   * same metadata object across scans instead of being rebuilt and re-titled on
+   * every poll.
+   */
   _applyLive(base) {
     const r = this._registry.get(base.id);
+    const stamp = r ? `${r.pid}\u0000${r.status}\u0000${r.waitingFor || ''}\u0000${r.name || ''}\u0000${r.cwd || ''}` : '';
+    const memo = this._live.get(base.id);
+    if (memo && memo.base === base && memo.stamp === stamp) return memo.meta;
     const m = { ...base };
     if (r) {
       m.live = true; m.status = r.status; m.pid = r.pid; m.waitingFor = r.waitingFor || null;
@@ -239,10 +306,12 @@ export class LocalVault {
       if (r.cwd) { m.cwd = r.cwd; m.project = r.cwd; }
     } else { m.live = false; m.status = 'closed'; m.pid = null; }
     m.title = readableTitle(m.title, { cwd: m.cwd, startedAt: m.createdAt });
+    this._live.set(base.id, { base, stamp, meta: m });
     return m;
   }
 
-  listMeta() { return [...this.metas.values()]; }
+  /** Shallow copies: callers decorate overview entries (custom titles, managed flags). */
+  listMeta() { return [...this.metas.values()].map((m) => ({ ...m })); }
 
   /** Live registry entry for one session (pid, cwd, busy state), if its process is alive. */
   getRegistry(id) { return this._registry.get(id) || null; }
@@ -252,8 +321,9 @@ export class LocalVault {
 
   getConversation(id) {
     const m = this.metas.get(id);
-    const c = this.convs.get(id);
-    if (!m || !c) return null;
+    if (!m) return null;
+    const c = this.convs.get(id) || this._hydrate(id);
+    if (!c) return null;
     return { ...c, title: m.title, cwd: m.cwd, updatedAt: m.updatedAt, createdAt: m.createdAt, live: m.live, status: m.status, waitingFor: m.waitingFor || null, pid: m.pid, version: m.version, stale: false };
   }
 }

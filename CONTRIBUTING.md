@@ -56,6 +56,7 @@ for real is described in [relay/README.md](relay/README.md). Do not commit
 | `src/window-host.mjs` | tmux-hosted terminal windows and Terminal.app targeting |
 | `src/runner.mjs` | Durable phone outbox: queue, withdraw, pause, resume |
 | `src/remote.mjs`, `src/present.mjs` | Optional Windows bridge client and unified view models |
+| `src/wire.mjs`, `src/poll-delta.mjs` | Response encoding (zstd/gzip) and incremental poll fingerprints |
 | `src/titles.mjs` | Readable default titles and the private rename overlay |
 | `src/native-bridge.mjs` | Opt-in Unix-socket DeskLink bridge |
 | `src/auth.mjs` | Passcode hashing, HMAC session cookies, login throttle |

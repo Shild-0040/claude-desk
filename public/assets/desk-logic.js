@@ -267,6 +267,29 @@
     return { tag: 'cad:' + key, title: 'Claude Desk', body: '', short: '' };
   }
 
+  // Apply an incremental poll payload (see src/poll-delta.mjs) to the conversation the
+  // browser already holds. Returns a new payload whose `messages` is the complete list,
+  // or null when the base version does not match or the delta is malformed — the caller
+  // then asks for a normal full response instead of guessing.
+  function applyConversationDelta(oldConv, baseVersion, payload) {
+    if (!isObj(payload) || !isObj(payload.delta) || !oldConv || !Array.isArray(oldConv.messages)) return null;
+    var d = payload.delta;
+    if (typeof baseVersion !== 'string' || !baseVersion || d.base !== baseVersion) return null;
+    if (!Array.isArray(d.set) || typeof d.count !== 'number' || !isFinite(d.count) || d.count < 0 || Math.floor(d.count) !== d.count) return null;
+    if (d.count > oldConv.messages.length + 100000) return null;
+    var out = {};
+    for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k) && k !== 'delta') out[k] = payload[k];
+    var msgs = oldConv.messages.slice(0, d.count);
+    for (var i = 0; i < d.set.length; i++) {
+      var m = d.set[i];
+      if (!isObj(m) || typeof m.idx !== 'number' || m.idx < 0 || m.idx >= d.count || Math.floor(m.idx) !== m.idx) return null;
+      msgs[m.idx] = m;
+    }
+    for (var j = 0; j < d.count; j++) if (!isObj(msgs[j])) return null;
+    out.messages = msgs;
+    return out;
+  }
+
   // Overview polling survives a flaky tunnel: 1s, 2s, 4s, then 8s between attempts.
   // `failures` is the number of consecutive failures so far (1 for the first retry).
   var OVERVIEW_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
@@ -286,5 +309,6 @@
     statusOf: statusOf, attentionRank: attentionRank, needsYou: needsYou,
     buildAttention: buildAttention, describeEvent: describeEvent,
     overviewRetryDelay: overviewRetryDelay,
+    applyConversationDelta: applyConversationDelta,
   };
 });

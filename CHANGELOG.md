@@ -6,6 +6,55 @@ All notable changes to Claude Desk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+A performance pass over the local server and its polling protocol. No change
+to what is stored, who can access it, or how sessions are steered. Cold
+first-ever parsing of a large transcript corpus is unchanged; every later
+operation measured here is faster.
+
+### Added
+
+- Incremental conversation polling. A browser that already holds version `v`
+  asks with `v=…&delta=1` and receives only the messages that changed since,
+  plus the small live fields (title, stats, outbox state). Messages that grow
+  in place, pending tool results that fill in, and appended records are all
+  detected by per-message fingerprints (`src/poll-delta.mjs`). Clients that do
+  not opt in, requests for `full=` output, and unknown or evicted base
+  versions still receive the complete payload, so the HTTP contract stays
+  backward compatible. The browser applies a delta through
+  `CadDeskLogic.applyConversationDelta` and falls back to a full fetch on any
+  mismatch.
+- `src/wire.mjs`: JSON responses use **zstd** (level 3) when the client
+  advertises it; the gzip fallback runs asynchronously off the main thread.
+  Compression failures degrade to plain JSON.
+
+### Changed
+
+- **Faster polls.** On a private copy of a 249 MB live transcript (747
+  projected messages, 521 KB gzip), a poll made while a new assistant message
+  arrived took 107–149 ms and 521 KB before. It now takes 12–16 ms and about
+  0.55 KB: roughly 950× fewer bytes on the wire and 7–12× lower latency. A
+  first, complete response is 417 KB with zstd instead of 521 KB with gzip
+  (88 ms vs 139 ms in the same run).
+- **Faster warm scans.** `LocalVault` remembers each project folder's listing
+  until the folder's mtime changes and memoises live metadata per unchanged
+  conversation. A forced warm scan of the 368-transcript corpus on the
+  development Mac fell from 37.4 ms to about 9 ms median. New, nested and
+  removed transcripts and live registry changes are still picked up (covered
+  by `test/vault-scan.test.mjs`).
+- **Faster restarts from cache.** Verified cache entries now load metadata
+  only; a conversation's message body is read and validated on first open
+  instead of during startup. Warm restart fell from 2.41 s to 0.19 s on the
+  same corpus. A damaged body is rebuilt from the transcript. Cold first-ever
+  parse of all transcripts is unchanged (about 23 s for 1.9 GB there).
+- **Fewer subprocesses.** `MacOutbox.refreshWindows` reuses the tmux pane
+  listing for 2.5 s (`windowRefreshTtlMs`) instead of spawning
+  `tmux list-panes` (about 25 ms) on every overview and conversation poll.
+  Window-opening and closing actions still refresh the host directly;
+  `refreshWindows({ force: true })` bypasses the TTL.
+- Test suite is now 170 tests (was 157).
+
 ## [1.1.0] - 2026-12-31
 
 A first-run helper, clearer startup errors and a README rewritten for people
@@ -129,7 +178,8 @@ First public release, packaged as a standalone open-source repository.
 - Optional opt-in DeskLink native bridge over a Unix domain socket.
 - Optional legacy Quick Tunnel supervisor (`scripts/tunnel*.mjs`).
 
-[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Shild-0040/claude-desk/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Shild-0040/claude-desk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Shild-0040/claude-desk/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Shild-0040/claude-desk/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Shild-0040/claude-desk/releases/tag/v1.0.0

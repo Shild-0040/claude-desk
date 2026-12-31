@@ -739,14 +739,21 @@
     if (!conv || !key) return;
     const seq = state.requestSeq;
     let url = convPath(key);
-    if (!force && (conv.live || outboxOngoing(state.outbox))) url += '?v=' + enc(state.version || '');
+    if (!force && (conv.live || outboxOngoing(state.outbox)) && state.version) url += '?v=' + enc(state.version) + '&delta=1';
     const titleEpoch = state.titleEpoch;
     try {
       const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' }, credentials: 'same-origin' });
       if (res.status === 401) { window.location.reload(); return; }
       if (!res.ok) { schedulePoll(); return; }
-      const data = await res.json();
+      let data = await res.json();
       if (seq !== state.requestSeq || state.selectedKey !== key || !state.conv) return;
+      // Incremental poll: the server sent only the messages that changed since our
+      // version. Rebuild the full list locally; on any mismatch fall back to a full GET.
+      if (data && data.delta) {
+        const rebuilt = L && typeof L.applyConversationDelta === 'function' ? L.applyConversationDelta(state.conv, state.version, data) : null;
+        if (!rebuilt) { state.version = ''; schedulePoll(40); return; }
+        data = rebuilt;
+      }
       mergeLocalTitle(data, titleEpoch);
       if (data.unchanged) {
         if (data.queue !== undefined) updateQueue(key, data.queue);

@@ -3,7 +3,6 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import zlib from 'node:zlib';
 import { LocalVault } from './local-store.mjs';
 import { DshVault, CombinedMacVault } from './dsh.mjs';
 import { RemoteWindows } from './remote.mjs';
@@ -14,6 +13,8 @@ import { MacOutbox, OutboxError, MAX_PROMPT_CHARS } from './runner.mjs';
 import { TerminalHost } from './window-host.mjs';
 import { TitleStore } from './titles.mjs';
 import { createNativeBridge, nativeConfigFromEnv, createInProcessHttpInvoke } from './native-bridge.mjs';
+import { encodeJson } from './wire.mjs';
+import { PollDeltaTracker } from './poll-delta.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const MIME = {
@@ -35,19 +36,10 @@ function baseHeaders(res, isHtml = false) {
   if (isHtml) res.setHeader('Content-Security-Policy', CSP);
 }
 
-function sendJson(req, res, status, obj) {
-  let buf = Buffer.from(JSON.stringify(obj));
-  const headers = {
-    'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff', 'Vary': 'Accept-Encoding',
-  };
-  if (buf.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-    buf = zlib.gzipSync(buf, { level: 5 });
-    headers['Content-Encoding'] = 'gzip';
-  }
-  headers['Content-Length'] = buf.length;
+async function sendJson(req, res, status, obj) {
+  const { headers, body } = await encodeJson(req, obj);
   res.writeHead(status, headers);
-  res.end(req.method === 'HEAD' ? undefined : buf);
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 async function readJson(req, limit = 16 * 1024) {
@@ -138,6 +130,33 @@ export async function createDesk({
   const tokens = new SessionTokens({ secret: secrets.sessionSecret });
   const throttle = new LoginThrottle();
   const timers = [];
+  const wireDeltas = new PollDeltaTracker();
+
+  /**
+   * Send a projected conversation. A client that already holds version `v` and
+   * opts in with `delta=1` receives only the messages that changed since then
+   * (payload.delta.set, payload.delta.count); every other client receives the
+   * complete payload exactly as before. Titles and live fields always travel in
+   * full because they are small and can change without the transcript changing.
+   */
+  const sendConversation = (req, res, payload, conv, { v, wantsDelta, fullOutputs = false }) => {
+    const version = typeof conv.version === 'string' && conv.version ? conv.version : null;
+    const messages = payload.messages;
+    if (version && Array.isArray(messages)) {
+      if (wantsDelta && v && v !== version) {
+        const changed = wireDeltas.changedSince(payload.key, version, messages, v);
+        if (changed) {
+          delete payload.messages;
+          payload.delta = { base: v, version, count: messages.length, set: changed.map(i => messages[i]) };
+        }
+      } else if (!fullOutputs) {
+        // Fingerprints describe the ordinary clipped projection only; a `full=` reply
+        // carries different bytes for the requested indexes and must not seed them.
+        wireDeltas.remember(payload.key, version, messages);
+      }
+    }
+    return sendJson(req, res, 200, payload);
+  };
 
   const cookieSecure = (req) => {
     const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
@@ -513,7 +532,7 @@ export async function createDesk({
           payload.control = macControl(conv);
           payload.title = titles.apply(payload.key, payload.title);
           payload.titleCustom = titles.isCustom(payload.key);
-          return sendJson(req, res, 200, payload);
+          return sendConversation(req, res, payload, conv, { v, wantsDelta: !full.length && url.searchParams.get('delta') === '1', fullOutputs: full.length > 0 });
         }
         if ((mt = /^\/api\/conversation\/win\/(cc|ds)\/([^/]+)$/.exec(p))) {
           const kind = mt[1], sid = decodeURIComponent(mt[2]);
@@ -533,7 +552,7 @@ export async function createDesk({
           payload.control = winControl(kind, conv);
           payload.title = titles.apply(payload.key, payload.title);
           payload.titleCustom = titles.isCustom(payload.key);
-          return sendJson(req, res, 200, payload);
+          return sendConversation(req, res, payload, conv, { v, wantsDelta: !full.length && url.searchParams.get('delta') === '1', fullOutputs: full.length > 0 });
         }
         if ((mt = /^\/api\/conversation\/web\/([^/]+)$/.exec(p))) {
           const sid = decodeURIComponent(mt[1]);
@@ -547,7 +566,7 @@ export async function createDesk({
           const webPayload = projectConversation(conv, { full });
           webPayload.title = titles.apply(webPayload.key, webPayload.title);
           webPayload.titleCustom = titles.isCustom(webPayload.key);
-          return sendJson(req, res, 200, webPayload);
+          return sendConversation(req, res, webPayload, conv, { v, wantsDelta: !full.length && url.searchParams.get('delta') === '1', fullOutputs: full.length > 0 });
         }
         if ((mt = /^\/api\/media\/([a-f0-9]{24})$/.exec(p))) {
           const asset = locateAsset(assetsDir, mt[1]);
@@ -596,7 +615,14 @@ export async function createDesk({
     }
   };
 
-  const server = http.createServer((req, res) => { handler(req, res); });
+  // sendJson yields while compressing; surface a rejected handler as a clean 500
+  // instead of an unhandled rejection.
+  const server = http.createServer((req, res) => {
+    handler(req, res).catch((e) => {
+      console.error(`[claude-desk] request failed: ${String(e?.code || e?.name || 'internal')}`);
+      try { if (!res.headersSent) { baseHeaders(res); res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Internal error'); } else res.end(); } catch { /* socket already gone */ }
+    });
+  });
   server.requestTimeout = 60000;
   server.headersTimeout = 30000;
 
